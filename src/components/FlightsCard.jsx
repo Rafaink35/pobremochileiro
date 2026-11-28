@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Plane } from 'lucide-react';
-import { fetchCalendar, fetchFlights } from '../api/flights.js';
+import { fetchCalendar, fetchFlights, UNEXPECTED_RESPONSE } from '../api/flights.js';
 import { airlineName } from '../data/airlines.js';
 import { linkPresentation } from '../services/links/linkClass.js';
 import { flightPlanMeta } from './TripPlan.jsx';
@@ -38,6 +38,22 @@ export function FlightRow({ flight: f, added, onAdd }) {
   );
 }
 
+/**
+ * Resultado de uma busca como estado da tela. Resposta inválida da API (HTML, JSON sem `flights`, erro HTTP, rede) vira
+ * `status: 'error'` com mensagem, nunca uma lista vazia "bem-sucedida"; só uma resposta válida e vazia vira `done` sem voos.
+ * `fetcher` é injetável para teste.
+ */
+export async function runFlightSearch(form, fetcher = fetchFlights, now = () => new Date().toISOString()) {
+  try {
+    const data = await fetcher({ ...form, adults: Number(form.adults) });
+    if (!Array.isArray(data?.flights)) throw new Error(UNEXPECTED_RESPONSE);
+    // Guarda com o resultado o contexto da consulta (momento, moeda devolvida pela fonte, tipo de busca): é ele que vai para o plano.
+    return { status: 'done', flights: data.flights, error: '', approximate: data.approximate, currency: data.currency, consultedAt: now(), oneWay: form.oneWay };
+  } catch (err) {
+    return { status: 'error', flights: [], error: err?.message || UNEXPECTED_RESPONSE };
+  }
+}
+
 export function FlightsCard({ onUseInPlan }) {
   const [form, setForm] = useState(EMPTY);
   const [state, setState] = useState({ status: 'idle', flights: [], error: '' });
@@ -55,13 +71,7 @@ export function FlightsCard({ onUseInPlan }) {
       return;
     }
     setState({ status: 'loading', flights: [], error: '' });
-    try {
-      const data = await fetchFlights({ ...form, adults: Number(form.adults) });
-      // Guarda com o resultado o contexto da consulta (momento, moeda devolvida pela fonte, tipo de busca): é ele que vai para o plano.
-      setState({ status: 'done', flights: data.flights, error: '', approximate: data.approximate, currency: data.currency, consultedAt: new Date().toISOString(), oneWay: form.oneWay });
-    } catch (err) {
-      setState({ status: 'error', flights: [], error: err.message });
-    }
+    setState(await runFlightSearch(form));
   };
 
   const loadCalendar = async () => {

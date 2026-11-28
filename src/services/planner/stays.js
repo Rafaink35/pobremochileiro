@@ -22,8 +22,28 @@ export const TRANSPORT_STATUS = Object.freeze({
 // sem ele o custo é desconhecido. A tag fica guardada em `feeTag`, só como observação.
 function campingCost(c) {
   const feeTag = c.feeTag ?? null;
-  if (c.price) return { status: COST_STATUS.PAID_REFERENCE, price: c.price, text: c.chargeText, feeTag };
-  return { status: COST_STATUS.UNKNOWN, price: null, ...(c.chargeText && { text: c.chargeText }), feeTag };
+  const quote = quoteFromPricing(c.pricing);
+  if (c.price) return { status: COST_STATUS.PAID_REFERENCE, price: c.price, text: c.chargeText, feeTag, ...(quote && { quote }) };
+  return { status: COST_STATUS.UNKNOWN, price: null, ...(c.chargeText && { text: c.chargeText }), feeTag, ...(quote && { quote }) };
+}
+
+/**
+ * Preço da fonte COMO ELE É, guardado ao adicionar a hospedagem (E5.1). Vem de `place.pricing` (Stay Finder, já classificado):
+ * valor, moeda, unidade (null = a fonte não escreveu a unidade), data de observação, classe, fonte e validade. Nada é presumido:
+ * sem valor > 0, moeda ou data de observação, não há `quote`. Planos antigos não têm este campo e seguem como estavam.
+ */
+export function quoteFromPricing(p) {
+  if (!p || !['confirmed', 'published', 'stale'].includes(p.class)) return null;
+  const amount = Number(p.amount);
+  if (!(Number.isFinite(amount) && amount > 0) || !/^[A-Z]{3}$/.test(String(p.currency ?? '')) || !p.observedAt) return null;
+  const unit = p.unit && ['person', 'room'].includes(p.unit.basis) && p.unit.period === 'night' ? { basis: p.unit.basis, period: 'night' } : null;
+  const s = p.source ?? null;
+  return {
+    amount, currency: p.currency, unit, observedAt: p.observedAt, class: p.class,
+    originalStatus: p.originalStatus ?? (p.class === 'confirmed' ? 'confirmed' : 'published'),
+    expiresAt: p.expiresAt ?? null,
+    source: s?.name ? { name: s.name, ...(s.license && { license: s.license }), ...(s.url && { url: s.url }) } : null,
+  };
 }
 
 /** Monta a entrada do planejador a partir de um camping ou de uma oportunidade de work exchange. */
@@ -72,6 +92,99 @@ export const updateStay = (draft, id, patch) => ({
   stays: (draft.stays ?? []).map((s) => (s.id === id ? { ...s, ...patch } : s)),
 });
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Quantidades da hospedagem (E5.1). Nada é presumido: pessoas e quartos só valem se a pessoa informou; noites só saem das datas
+// de entrada e saída da PRÓPRIA hospedagem (os dias da viagem não são noites).
+/** Inteiro >= 1 ou null (vazio, texto, decimal, zero e negativo não valem). */
+export function parseCount(v) {
+  const t = String(v ?? '').trim();
+  if (!/^\d{1,3}$/.test(t)) return null;
+  const n = Number(t);
+  return n >= 1 ? n : null;
+}
+
+const isoDay = (v) => {
+  const t = String(v ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return null;
+  const ms = Date.parse(`${t}T00:00:00Z`);
+  return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== t ? null : ms;
+};
+
+/** `{ state: 'missing' | 'invalid' | 'ok', nights? }`. Saída igual ou anterior à entrada é inválida: sem cálculo. */
+export function stayNights(dates) {
+  const from = String(dates?.from ?? '').trim();
+  const to = String(dates?.to ?? '').trim();
+  if (!from || !to) return { state: 'missing' };
+  const a = isoDay(from);
+  const b = isoDay(to);
+  if (a === null || b === null || b <= a) return { state: 'invalid' };
+  return { state: 'ok', nights: Math.round((b - a) / 86_400_000) };
+}
+
+const USER_ORIGIN = 'Informado por você';
+const USER_UNIT = { basis: 'group', period: 'once' };
+
+/** Valor total da estadia digitado pela pessoa (`stay.userPrice`): { text, amount, currency:'BRL', enteredAt }. Só vale se amount > 0. */
+export const userStayPrice = (stay) => {
+  const up = stay?.userPrice;
+  return up && Number.isFinite(up.amount) && up.amount > 0 ? up : null;
+};
+
+/**
+ * UMA hospedagem paga como linha do motor de orçamento (`computeBudget`). Função pura: o cálculo (pessoas × noites etc.) é do motor,
+ * que recebe o contexto da linha em `line.context`. Quantidade desconhecida vai como `undefined` e deixa a linha pendente, com motivo.
+ *  - valor digitado pela pessoa: total da estadia (grupo, uma vez), sem multiplicar;
+ *  - valor da fonte com unidade comprovada (pessoa/noite ou quarto/noite): o motor multiplica;
+ *  - valor da fonte sem unidade, preço indisponível ou incompleto: pendente, fora do total, nunca zero.
+ * Vencimento: `validUntil` = a validade já calculada pelo Stay Finder (confirmado 30 dias, publicado 180; ou a data da fonte).
+ * Moeda diferente de BRL: o plano não passa câmbio, então o motor deixa pendente (sem cotação).
+ */
+export function stayLodgingLine(stay, { people } = {}, now = new Date()) {
+  const base = { key: `stay-${stay.id}`, category: 'lodging', label: `Hospedagem: ${stay.name}`, essential: false };
+  const n = stayNights(stay.dates);
+  const context = { people: parseCount(people) ?? undefined, rooms: parseCount(stay.rooms) ?? undefined, nights: n.state === 'ok' ? n.nights : undefined };
+  const pending = (reason) => ({ ...base, price: unknownPrice(), reasonIfUnknown: reason, context });
+
+  const up = userStayPrice(stay);
+  if (up) {
+    return { ...base, context, price: createPrice({ status: 'confirmed', amount: up.amount, currency: 'BRL', unit: USER_UNIT, origin: { sourceId: 'plano', name: USER_ORIGIN }, collectedAt: up.enteredAt ?? now.toISOString() }) };
+  }
+  const q = stay.cost?.quote;
+  if (!q) return pending('valor não informado');
+  if (!q.unit) return pending('unidade do preço não comprovada pela fonte (fora do total)');
+  if (n.state === 'missing') return pending('datas de entrada e saída não informadas (noites pendentes)');
+  if (n.state === 'invalid') return pending('datas inválidas: a saída precisa ser depois da entrada');
+  const price = createPrice({
+    status: q.originalStatus === 'confirmed' ? 'confirmed' : 'published', amount: q.amount, currency: q.currency, unit: q.unit,
+    origin: { sourceId: 'stay-finder', name: q.source?.name ?? 'Stay Finder' }, collectedAt: q.observedAt, validUntil: q.expiresAt,
+  });
+  return price.status === 'unknown' ? pending('preço da fonte incompleto') : { ...base, context, price };
+}
+
+const norm = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * Possível dupla contagem: hospedagem guardada COM valor no total e item manual de Hospedagem com valor. Só avisa (nunca bloqueia
+ * nem apaga): `kind: 'nome'` quando o item cita o nome da hospedagem; `kind: 'geral'` quando há os dois tipos de valor sem relação clara.
+ */
+export function lodgingDuplicateWarnings(draft, lodging) {
+  const items = (draft.items ?? []).filter((it) => it.category === 'Hospedagem' && Number.isFinite(parseBRL(it.amount ?? '')) && parseBRL(it.amount) > 0);
+  const counted = (lodging ?? []).filter((l) => l.amount !== null);
+  if (!items.length || !counted.length) return [];
+  const out = [];
+  const used = new Set();
+  for (const l of counted) {
+    const name = norm(l.name);
+    const hit = name ? items.filter((it) => [it.label, it.carrier, it.partner].some((t) => norm(t).includes(name))) : [];
+    if (hit.length) { hit.forEach((it) => used.add(it.id)); out.push({ kind: 'nome', stayId: l.id, stayName: l.name, itemIds: hit.map((it) => it.id), itemLabels: hit.map((it) => it.label || 'Hospedagem') }); }
+  }
+  const rest = items.filter((it) => !used.has(it.id));
+  if (rest.length && counted.some((l) => !out.some((w) => w.stayId === l.id))) {
+    out.push({ kind: 'geral', stayNames: counted.filter((l) => !out.some((w) => w.stayId === l.id)).map((l) => l.name), itemIds: rest.map((it) => it.id), itemLabels: rest.map((it) => it.label || 'Hospedagem') });
+  }
+  return out;
+}
+
 /** Situação do valor de um item do plano. Sem `status` (ou "manual") = valor digitado por você. */
 export const ITEM_STATUS = Object.freeze({ MANUAL: 'manual', CONFIRMED: 'confirmed', PUBLISHED: 'published', ESTIMATE: 'estimate', STALE: 'stale', UNKNOWN: 'unknown' });
 
@@ -105,7 +218,7 @@ export function planSummary(draft, now = new Date()) {
   }
   for (const s of draft.stays ?? []) {
     if (s.cost.status === COST_STATUS.FREE || s.cost.status === COST_STATUS.EXCHANGE) continue;
-    lines.push({ key: `stay-${s.id}`, category: 'lodging', label: `Hospedagem: ${s.name}`, essential: false, price: unknownPrice(), reasonIfUnknown: 'valor não informado' });
+    lines.push(stayLodgingLine(s, { people: draft.people }, now)); // o cálculo é do motor: a linha só leva preço e quantidades da própria hospedagem
   }
   for (const s of draft.stays ?? []) {
     if (s.transport.status !== TRANSPORT_STATUS.CONFIRMED) {
@@ -119,6 +232,29 @@ export function planSummary(draft, now = new Date()) {
     now,
   );
   const unknown = b.pending.map((p) => p.label);
+
+  // Detalhe por hospedagem (E5.1): quanto entrou, com quais quantidades e de onde veio, ou por que está pendente.
+  const pendingByKey = new Map(b.pending.map((p) => [p.key, p]));
+  const lodging = (draft.stays ?? []).filter((s) => s.cost.status !== COST_STATUS.FREE && s.cost.status !== COST_STATUS.EXCHANGE).map((s) => {
+    const l = b.lines.find((x) => x.key === `stay-${s.id}`);
+    const known = l.price.status !== 'unknown';
+    return {
+      id: s.id, name: s.name, amount: l.total.amount, status: l.total.status,
+      reason: l.total.status === 'unknown' ? pendingByKey.get(l.key)?.reason ?? l.total.reason : null,
+      basis: !known ? null : l.price.origin?.name === USER_ORIGIN ? 'user' : 'source',
+      price: known ? { amount: l.price.amount, currency: l.price.currency, unit: l.price.unit, source: l.price.origin?.name ?? null, observedAt: l.price.collectedAt, status: l.price.status } : null,
+      used: { people: l.context?.people ?? null, rooms: l.context?.rooms ?? null, nights: l.context?.nights ?? null },
+      multiplier: l.total.multiplier ?? null,
+    };
+  });
+  // Quanto do total vem de fonte, de você e de estimativa (nada misturado sem identificação).
+  const breakdown = { source: 0, user: 0, estimate: 0 };
+  for (const l of b.lines) {
+    if (l.total.amount === null || l.total.status === 'unknown') continue;
+    if (l.total.status === 'confirmed' || l.total.status === 'published') breakdown[l.price.origin?.name === USER_ORIGIN ? 'user' : 'source'] += l.total.amount;
+    else breakdown.estimate += l.total.amount;
+  }
+  for (const k of Object.keys(breakdown)) breakdown[k] = Math.round(breakdown[k] * 100) / 100;
 
   // Custos essenciais sem nenhum valor no plano (transporte, comida e, havendo noites, hospedagem): o resultado é parcial.
   const hasValue = (key) => lines.some((l) => l.category === key && l.price.status !== 'unknown');
@@ -145,6 +281,10 @@ export function planSummary(draft, now = new Date()) {
     finalCostClaim,
     essentialMissing,
     unknown,
+    pendingDetails: b.pending.map(({ key, category, label, reason }) => ({ key, category, label, reason })),
+    lodging,
+    breakdown,
+    duplicateWarnings: lodgingDuplicateWarnings(draft, lodging),
     empty,
     complete: unknown.length === 0, // só valores informados; custos essenciais ausentes ficam em `essentialMissing`
     limit: hasLimit ? limit : null,

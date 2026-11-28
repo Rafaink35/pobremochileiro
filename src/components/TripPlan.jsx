@@ -4,7 +4,8 @@ import { partners } from '../data/partners.js';
 import { linkPresentation } from '../services/links/linkClass.js';
 import { stayLinks } from '../services/stays/stayLinks.js';
 import { searchGroups, searchUrl } from '../data/searchSites.js';
-import { COST_STATUS, planSummary, removeStay, TRANSPORT_STATUS, updateStay } from '../services/planner/stays.js';
+import { COST_STATUS, planSummary, removeStay, stayNights, TRANSPORT_STATUS, updateStay } from '../services/planner/stays.js';
+import { unitLabel } from '../services/trip/price.js';
 
 export const PLAN_CATEGORIES = ['Transporte', 'Hospedagem', 'Comida', 'Passeios', 'Extras'];
 
@@ -183,6 +184,21 @@ export function TripPlan({ draft, setDraft }) {
                   Até
                   <input type="date" value={st.dates.to} onChange={(e) => setDraftStays((d) => updateStay(d, st.id, { dates: { ...st.dates, to: e.target.value } }))} />
                 </label>
+                <NightsInfo dates={st.dates} />
+                <label>
+                  Quartos
+                  <input inputMode="numeric" value={st.rooms ?? ''} placeholder="Ex.: 1" onChange={(e) => setDraftStays((d) => updateStay(d, st.id, { rooms: e.target.value.replace(/\D/g, '').slice(0, 3) }))} />
+                </label>
+                <label>
+                  Valor total da estadia, informado por você (R$)
+                  <input
+                    inputMode="decimal"
+                    value={st.userPrice?.text ?? ''}
+                    placeholder="Opcional"
+                    onChange={(e) => setDraftStays((d) => updateStay(d, st.id, { userPrice: userPriceFrom(e.target.value, st.userPrice) }))}
+                  />
+                </label>
+                <LodgingCalc detail={summary.lodging.find((l) => l.id === st.id)} />
                 <small>
                   Contato: {[st.contact.website, st.contact.phone, st.contact.email].filter(Boolean).join(' · ') || 'não informado'}
                 </small>
@@ -201,6 +217,49 @@ export function TripPlan({ draft, setDraft }) {
 
       <PlanTotal summary={summary} />
     </section>
+  );
+}
+
+// Valor total da estadia digitado pela pessoa (grupo, uma vez). Texto vazio remove; texto inválido fica guardado mas não conta.
+const userPriceFrom = (text, previous) => {
+  const t = String(text ?? '').slice(0, 20);
+  if (!t.trim()) return null;
+  const n = parseBRL(t);
+  return { text: t, amount: Number.isFinite(n) ? n : null, currency: 'BRL', enteredAt: previous?.enteredAt ?? new Date().toISOString() };
+};
+
+/** Noites da hospedagem, só das datas dela: os dias da viagem não são noites. */
+export function NightsInfo({ dates }) {
+  const n = stayNights(dates);
+  return (
+    <small className="stay-nights">
+      {n.state === 'ok' && `Noites: ${n.nights} (da entrada à saída)`}
+      {n.state === 'invalid' && 'Datas inválidas: a saída precisa ser depois da entrada. Noites sem cálculo.'}
+      {n.state === 'missing' && 'Noites: informe entrada e saída (os dias da viagem não contam como noites).'}
+    </small>
+  );
+}
+
+const LINE_STATUS = { confirmed: 'confirmado', published: 'publicado, não reconfirmado', stale: 'desatualizado (conta como estimativa)', estimate: 'estimativa' };
+const fmtObserved = (iso) => (iso ? String(iso).slice(0, 10) : null);
+
+/** Como a hospedagem entrou no total: valor, unidade, quantidades usadas, fonte e data; ou por que está pendente. */
+export function LodgingCalc({ detail }) {
+  if (!detail) return null; // gratuita ou troca de trabalho: não entra no total
+  if (detail.amount === null) return <small className="stay-calc">Fora do total: {detail.reason}.</small>;
+  const p = detail.price;
+  const u = detail.used;
+  const counts = [
+    p.unit?.basis === 'person' && `${u.people} pessoa${u.people > 1 ? 's' : ''}`,
+    p.unit?.basis === 'room' && `${u.rooms} quarto${u.rooms > 1 ? 's' : ''}`,
+    p.unit?.period === 'night' && `${u.nights} noite${u.nights > 1 ? 's' : ''}`,
+  ].filter(Boolean);
+  const what = detail.basis === 'user' ? `Valor total informado por você: ${brl(p.amount)}` : `${brl(p.amount)} ${unitLabel(p.unit)}${counts.length ? ` × ${counts.join(' × ')}` : ''}`;
+  return (
+    <small className="stay-calc">
+      No total: {what} = <b>{brl(detail.amount)}</b> · {p.currency} · {detail.basis === 'user' ? 'informado por você' : LINE_STATUS[detail.status]}
+      {detail.basis === 'source' ? ` · Fonte: ${p.source ?? 'não informada'}${fmtObserved(p.observedAt) ? ` · observado em ${fmtObserved(p.observedAt)}` : ''}` : ''}
+    </small>
   );
 }
 
@@ -225,6 +284,7 @@ function costLabel(cost) {
     case COST_STATUS.EXCHANGE:
       return `Hospedagem em troca de trabalho${cost.text ? ` · despesas: ${cost.text}` : ' · despesas adicionais não informadas'}`;
     case COST_STATUS.PAID_REFERENCE:
+      if (cost.quote?.unit) return `Paga · valor da fonte ${cost.text ?? brl(cost.price.amount)} (como entra no total: veja abaixo)`;
       return `Paga · valor de referência ${cost.text ?? brl(cost.price.amount)} (unidade e noites não definidas, fora do total)`;
     case COST_STATUS.PAID_UNKNOWN:
       return 'Paga · valor não informado';
@@ -240,7 +300,7 @@ const CLAIM = {
 };
 
 function PlanTotal({ summary }) {
-  const { essentialMissing = [], limit, unknown, complete, empty, knownTotal, confirmedTotal, estimatedTotal, contingency, minimumTotal, fit, finalCostClaim } = summary;
+  const { essentialMissing = [], limit, unknown, complete, empty, knownTotal, breakdown, contingency, minimumTotal, fit, finalCostClaim, pendingDetails = [], duplicateWarnings = [] } = summary;
   if (empty) return null;
   const cls = limit === null ? '' : fit === 'over' ? ' over' : fit === 'within' ? ' ok' : '';
   return (
@@ -248,18 +308,30 @@ function PlanTotal({ summary }) {
       <span>{complete && essentialMissing.length === 0 ? 'Total do plano' : 'Total parcial (só valores informados)'}</span>
       <strong>{brl(knownTotal)}</strong>
       <dl className="trip-totals">
-        <div><dt>Confirmado ou informado por você</dt><dd>{brl(confirmedTotal)}</dd></div>
-        <div><dt>Estimado</dt><dd>{brl(estimatedTotal)}</dd></div>
+        <div><dt>Publicado ou confirmado pela fonte</dt><dd>{brl(breakdown.source)}</dd></div>
+        <div><dt>Informado por você</dt><dd>{brl(breakdown.user)}</dd></div>
+        <div><dt>Estimado</dt><dd>{brl(breakdown.estimate)}</dd></div>
         <div><dt>Reserva para imprevistos ({contingency.pct}%)</dt><dd>{contingency.amount !== null ? brl(contingency.amount) : 'não calculada'}</dd></div>
         <div><dt>Custo mínimo (com reserva)</dt><dd><b>{brl(minimumTotal)}</b></dd></div>
       </dl>
       <small>{CLAIM[finalCostClaim]}</small>
       {!complete && (
-        <small>
-          {unknown.length} item(ns) sem valor ou sem cálculo: {unknown.slice(0, 4).join('; ')}
-          {unknown.length > 4 ? '…' : ''}.
-        </small>
+        <>
+          <small>{unknown.length} item(ns) sem valor ou sem cálculo, fora do total:</small>
+          <ul className="plan-pending">
+            {pendingDetails.slice(0, 6).map((p) => (
+              <li key={p.key}><small>{p.label}: {p.reason}</small></li>
+            ))}
+          </ul>
+        </>
       )}
+      {duplicateWarnings.map((w) => (
+        <small key={w.kind === 'nome' ? w.stayId : 'geral'} role="status" className="plan-duplicate">
+          {w.kind === 'nome'
+            ? `Possível dupla contagem: o item digitado em Hospedagem (${w.itemLabels.join('; ')}) pode ser a mesma despesa de ${w.stayName}. Os dois estão somados no total; confira e remova um deles se for a mesma estadia.`
+            : `Possível dupla contagem: há valor de hospedagem digitado (${w.itemLabels.join('; ')}) e hospedagens guardadas com valor (${w.stayNames.join('; ')}). Se forem a mesma estadia, o total conta duas vezes: confira.`}
+        </small>
+      ))}
       {essentialMissing.length > 0 && (
         <small>Custos essenciais sem nenhum valor no plano: {essentialMissing.join(', ')}. Sem eles, o total é parcial.</small>
       )}

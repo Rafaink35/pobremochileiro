@@ -125,6 +125,12 @@ export function Planner({ draft, setDraft, onSaveDraft, onSubmit, onNavigate, no
               />
             </label>
           </div>
+          <div className="form-two">
+            <label>
+              Quantos viajantes?
+              <input inputMode="numeric" value={draft.people ?? ''} onChange={update('people')} placeholder="Ex.: 2 (usado nas hospedagens por pessoa)" />
+            </label>
+          </div>
           <div className="budget-tip">
             <Sparkles size={18} aria-hidden="true" />
             <p>

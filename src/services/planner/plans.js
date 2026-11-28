@@ -93,7 +93,7 @@ export function addPlanItems(d, rows, category = 'Transporte') {
 export function comparePlans(d) {
   const days = Number(d.days) > 0 ? Number(d.days) : null;
   const rows = listPlans(d).map((p) => {
-    const s = planSummary({ items: p.items, stays: p.stays, budget: d.budget });
+    const s = planSummary({ items: p.items, stays: p.stays, budget: d.budget, people: d.people });
     const byCategory = Object.fromEntries(CATEGORIES.map((c) => [c, 0]));
     for (const it of p.items) {
       const n = parseBRL(it.amount ?? '');

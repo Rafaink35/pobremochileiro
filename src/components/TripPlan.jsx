@@ -1,6 +1,7 @@
 import { ArrowUpRight, Plus, Trash2 } from 'lucide-react';
 import { parseBRL } from '../api/fx.js';
 import { partners } from '../data/partners.js';
+import { linkPresentation } from '../services/links/linkClass.js';
 import { searchGroups, searchUrl } from '../data/searchSites.js';
 import { COST_STATUS, planSummary, removeStay, TRANSPORT_STATUS, updateStay } from '../services/planner/stays.js';
 
@@ -17,6 +18,37 @@ const STATUS_BADGE = {
 function valueBadge(it) {
   if (!String(it.amount ?? '').trim()) return ['Preço indisponível', 'unknown'];
   return STATUS_BADGE[it.status] ?? ['informado por você', 'manual'];
+}
+
+const fmtConsulted = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+};
+
+/**
+ * Contexto do preço de um item, só quando ele foi gravado com procedência (unidade ou data da consulta). Itens antigos
+ * e itens digitados pela pessoa não têm esses campos e continuam exatamente como eram. Sem valor, não há contexto.
+ */
+export function priceContext(it) {
+  if (!String(it.amount ?? '').trim()) return null;
+  if (!it.unitLabel && !it.consultedAt) return null;
+  if (it.status === 'manual') return null; // a pessoa digitou o valor: a procedência do cache não vale mais
+  const when = it.consultedAt ? fmtConsulted(it.consultedAt) : null;
+  return [it.unitLabel, it.currency, it.source ? `Fonte: ${it.source}` : null, when ? `consultado em ${when}` : null].filter(Boolean).join(' · ');
+}
+
+/**
+ * Metadados do preço de um voo ao entrar no plano. Só entra o que o fluxo de dados comprova: moeda só se a fonte a
+ * informou; a unidade só descreve ida/volta quando a busca ou a resposta provam. `consultedAt` é o MOMENTO DA CONSULTA
+ * feita por este app, não a data de atualização do preço na fonte. O preço é "publicado, não reconfirmado".
+ */
+export function flightPlanMeta({ passengers, oneWay, hasReturn, currency, consultedAt } = {}) {
+  const n = Number.isInteger(Number(passengers)) && Number(passengers) > 0 ? Number(passengers) : null;
+  const trip = oneWay ? 'só ida' : hasReturn ? 'ida e volta' : null;
+  const unitLabel = ['total', n ? `para ${n} passageiro${n > 1 ? 's' : ''}` : null, trip ? `(${trip})` : null].filter(Boolean).join(' ');
+  const cur = typeof currency === 'string' && /^[A-Za-z]{3}$/.test(currency) ? currency.toUpperCase() : null;
+  const when = consultedAt && !Number.isNaN(new Date(consultedAt).getTime()) ? new Date(consultedAt).toISOString() : null;
+  return { status: 'published', unitLabel, source: 'Aviasales · cache até 48 h', ...(cur && { currency: cur }), ...(when && { consultedAt: when }) };
 }
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -57,10 +89,15 @@ export function TripPlan({ draft, setDraft }) {
 
       <ul className="plan-list">
         {items.map((it) => {
-          const source = it.url && it.url.startsWith('https://') ? { url: it.url, name: it.source || 'site' } : null;
+          const classified = linkPresentation(it.url); // só busca/oferta/informação reconhecidas viram botão; o rótulo vem da classe
           // Sem link da oferta: se o parceiro informado é um site conhecido (Buser, ClickBus...), oferece a pesquisa nele.
           const known = (it.partner || it.source) && searchGroups.flatMap((g) => g.sites).find((x) => x.name.toLowerCase() === String(it.partner || it.source).trim().toLowerCase());
-          const link = source || (known ? { url: searchUrl(known.domain, `${it.label} ${it.carrier ?? ''}`.trim()), name: known.name, search: true } : null) || reserveLink(it.category);
+          const partnerLink = reserveLink(it.category);
+          const link = classified
+            ? { url: classified.href, label: classified.label }
+            : known
+              ? { url: searchUrl(known.domain, `${it.label} ${it.carrier ?? ''}`.trim()), label: `Ver no ${known.name}` }
+              : partnerLink ? { url: partnerLink.url, label: `Ver no ${partnerLink.name}` } : null;
           return (
             <li key={it.id} className="plan-item">
               <span className="plan-cat">{it.category}</span>
@@ -81,9 +118,10 @@ export function TripPlan({ draft, setDraft }) {
                 const [text, kind] = valueBadge(it);
                 return <span className={`plan-badge badge-${kind}`}>{text}{it.adjusted ? ' (ajustado)' : ''}</span>;
               })()}
+              {priceContext(it) && <small className="plan-price-meta">{priceContext(it)}</small>}
               {link && (
                 <a href={link.url} target="_blank" rel="noopener noreferrer sponsored" className="plan-reserve">
-                  {source ? `Comprar no ${source.name}` : link.search ? `Ver no ${link.name}` : 'Reservar'} <ArrowUpRight size={13} aria-hidden="true" />
+                  {link.label} <ArrowUpRight size={13} aria-hidden="true" />
                 </a>
               )}
               <button type="button" onClick={() => remove(it.id)} aria-label="Remover item" className="plan-remove">

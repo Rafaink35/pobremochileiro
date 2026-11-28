@@ -11,6 +11,8 @@ import { parseBRL } from '../api/fx.js';
 import { airlineName } from '../data/airlines.js';
 import { addPlanItems, activePlanName } from '../services/planner/plans.js';
 import { addStay, buildStayEntry } from '../services/planner/stays.js';
+import { linkPresentation } from '../services/links/linkClass.js';
+import { flightPlanMeta } from './TripPlan.jsx';
 
 const brl = (n) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const MODE_ICON = { plane: Plane, bus: Bus };
@@ -48,8 +50,9 @@ function GroundLinks({ option, origin, destination }) {
   );
 }
 
-function OptionRow({ option, origin, destination, onAdd, added }) {
+export function OptionRow({ option, origin, destination, onAdd, added, flightMeta = null }) {
   const isFlight = option.kind === OPTION_KIND.FLIGHT;
+  const flightLink = isFlight ? linkPresentation(option.url) : null; // busca = "Pesquisar no ..."; link inválido não gera botão
   const [typed, setTyped] = useState('');
   const [company, setCompany] = useState('');
   const [site, setSite] = useState('');
@@ -82,9 +85,9 @@ function OptionRow({ option, origin, destination, onAdd, added }) {
       <li className="route-option">
         <div className="route-link">{body}</div>
         <div className="route-links">
-          <a className="btn-outline" href={option.url} target="_blank" rel="noopener noreferrer sponsored">Comprar no site <ArrowUpRight size={13} aria-hidden="true" /></a>
+          {flightLink && <a className="btn-outline" href={flightLink.href} target="_blank" rel="noopener noreferrer sponsored">{flightLink.label} <ArrowUpRight size={13} aria-hidden="true" /></a>}
           {onAdd && (
-            <button type="button" className="btn-primary" disabled={added} onClick={() => onAdd({ label: `${option.title} (${option.detail})`, amount: option.price.toFixed(2).replace('.', ','), url: option.url, source: 'Aviasales', partner: 'Aviasales', carrier: airlineName(option.airline) })}>
+            <button type="button" className="btn-primary" disabled={added} onClick={() => onAdd({ label: `${option.title} (${option.detail})`, amount: option.price.toFixed(2).replace('.', ','), url: option.url, ...(flightMeta ? flightPlanMeta({ ...flightMeta, oneWay: true, hasReturn: false }) : { source: 'Aviasales' }), partner: 'Aviasales', carrier: airlineName(option.airline) })}>
               {added ? 'No plano ✓' : 'Adicionar ao plano'}
             </button>
           )}
@@ -162,7 +165,7 @@ export function RouteExplorer({ onNavigate, draft, setDraft, notify }) {
     });
     try {
       const data = await fetchFlights({ origin: origin.iata, destination: destination.iata, oneWay: true, month: form.month || undefined, adults: Number(form.adults) });
-      setState({ status: 'done', error: '', origin, destination, approximate: Boolean(data.approximate), options: buildRouteOptions({ origin, destination, flights: data.flights ?? [] }) });
+      setState({ status: 'done', error: '', origin, destination, approximate: Boolean(data.approximate), options: buildRouteOptions({ origin, destination, flights: data.flights ?? [] }), flightMeta: { passengers: Number(form.adults), currency: data.currency, consultedAt: new Date().toISOString() } });
     } catch (err) {
       // Voos indisponíveis não escondem o resto: o trecho terrestre e os hotéis continuam.
       setState({ status: 'done', error: `Voos indisponíveis agora: ${err.message}`, origin, destination, approximate: false, options: buildRouteOptions({ origin, destination, flights: [] }) });
@@ -208,7 +211,7 @@ export function RouteExplorer({ onNavigate, draft, setDraft, notify }) {
           {state.approximate && <p role="status">Sem preço guardado para o mês exato; mostrando os mais baratos de datas próximas.</p>}
           {flightCount === 0 && !state.error && <p role="status">Nenhum preço de voo guardado para essa rota.</p>}
           <ul className="route-list">
-            {visible.map((o) => <OptionRow key={o.id} option={o} origin={origin} destination={destination} onAdd={canPlan ? addRows(o.id) : null} added={addedKeys.has(o.id)} />)}
+            {visible.map((o) => <OptionRow key={o.id} option={o} origin={origin} destination={destination} onAdd={canPlan ? addRows(o.id) : null} added={addedKeys.has(o.id)} flightMeta={state.flightMeta} />)}
           </ul>
           {options.length > SHOW_FIRST && !showAll && (
             <button className="btn-outline route-more" onClick={() => setShowAll(true)}>Mostrar mais {options.length - SHOW_FIRST} {options.length - SHOW_FIRST === 1 ? 'opção' : 'opções'}</button>

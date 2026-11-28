@@ -1,0 +1,63 @@
+// Classificação determinística de links de saída. Só código: sem rede, sem IA, sem adivinhar.
+//
+// Classes (docs: roadmap, seção 6.2):
+//   search        página de BUSCA no parceiro: leva a pessoa a pesquisar; não prova oferta nem preço confirmado.
+//   offer         oferta ESPECÍFICA (página própria da opção). Só esta classe pode dizer "comprar" ou "reservar".
+//   informational página que descreve algo; não é oferta.
+//   invalid       URL vazia, malformada, não-https, com credenciais, de domínio fora da lista ou de caminho não reconhecido.
+//
+// A classe sai SOMENTE de (domínio exato + formato do caminho) declarados no registro abaixo. Texto do rótulo e parâmetros
+// da URL (marker, currency, query...) nunca afirmam que existe uma oferta. Hoje o registro só conhece a BUSCA do Aviasales,
+// então `offer` e `informational` não são produzidos em produção até que um parceiro seja cadastrado com evidência.
+export const LINK_CLASS = Object.freeze({ SEARCH: 'search', OFFER: 'offer', INFORMATIONAL: 'informational', INVALID: 'invalid' });
+
+/**
+ * Registro de parceiros. `hosts`: domínios EXATOS (minúsculos). `rules`: { class, path } onde `path` é uma RegExp aplicada
+ * ao `pathname` inteiro. A primeira regra que casar decide; nenhuma casou = invalid.
+ */
+export const LINK_REGISTRY = Object.freeze([
+  Object.freeze({
+    id: 'aviasales',
+    name: 'Aviasales',
+    hosts: Object.freeze(['aviasales.com', 'www.aviasales.com']),
+    // /search/GIG2712LIS1: busca de rota e data. Não identifica um voo nem garante o preço.
+    rules: Object.freeze([Object.freeze({ class: LINK_CLASS.SEARCH, path: /^\/search\/[A-Za-z0-9]+$/ })]),
+  }),
+]);
+
+const INVALID = Object.freeze({ cls: LINK_CLASS.INVALID, href: null, host: null, partner: null });
+
+/** Classifica uma URL. Nunca lança. Preserva a URL original (inclusive marker e demais parâmetros) em `href`. */
+export function classifyLink(url, registry = LINK_REGISTRY) {
+  if (typeof url !== 'string') return INVALID;
+  const raw = url.trim();
+  if (!raw || /\s/.test(raw)) return INVALID;
+  let u;
+  try { u = new URL(raw); } catch { return INVALID; }
+  if (u.protocol !== 'https:') return INVALID; // http, javascript:, data: e afins
+  if (u.username || u.password) return INVALID; // credenciais embutidas
+  if (u.port) return INVALID; // https exige porta padrão
+  const host = u.hostname.toLowerCase();
+  const partner = registry.find((p) => p.hosts.includes(host));
+  if (!partner) return INVALID;
+  const rule = partner.rules.find((r) => r.path.test(u.pathname));
+  if (!rule) return INVALID;
+  return { cls: rule.class, href: raw, host, partner: partner.name };
+}
+
+/** Texto do botão por classe; `null` quando não deve haver botão. Só `offer` fala em comprar/reservar. */
+export function linkLabel(info) {
+  switch (info?.cls) {
+    case LINK_CLASS.SEARCH: return `Pesquisar no ${info.partner}`;
+    case LINK_CLASS.OFFER: return `Ver oferta e comprar/reservar em ${info.host}`;
+    case LINK_CLASS.INFORMATIONAL: return `Ver informações em ${info.host}`;
+    default: return null;
+  }
+}
+
+/** Atalho para as telas: `{ cls, href, label, host, partner }` ou `null` (sem botão). */
+export function linkPresentation(url, registry = LINK_REGISTRY) {
+  const info = classifyLink(url, registry);
+  const label = linkLabel(info);
+  return label ? { ...info, label } : null;
+}

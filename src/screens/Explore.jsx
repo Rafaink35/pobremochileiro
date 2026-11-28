@@ -13,6 +13,8 @@ export function Explore({
   onOpenDestination,
   onToggleSave,
   onPlanPlace,
+  onAddPlace,
+  placeInPlan,
 }) {
   const filtered = destinations.filter(
     (d) =>
@@ -94,7 +96,7 @@ export function Explore({
         />
       )}
 
-      <PlaceResults query={query} onPlan={onPlanPlace} />
+      <PlaceResults query={query} onPlan={onPlanPlace} onAdd={onAddPlace} inPlan={placeInPlan} />
 
       <p className="data-note">
         As imagens e categorias são inspiração visual. Preços e disponibilidade não estão sendo

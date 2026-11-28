@@ -3,6 +3,7 @@ import { parseBRL } from '../api/fx.js';
 import { partners } from '../data/partners.js';
 import { linkPresentation } from '../services/links/linkClass.js';
 import { stayLinks } from '../services/stays/stayLinks.js';
+import { itemInfoLink } from '../services/planner/places.js';
 import { searchGroups, searchUrl } from '../data/searchSites.js';
 import { COST_STATUS, planSummary, removeStay, stayNights, TRANSPORT_STATUS, updateStay } from '../services/planner/stays.js';
 import { unitLabel } from '../services/trip/price.js';
@@ -95,9 +96,12 @@ export function TripPlan({ draft, setDraft }) {
           // Sem link da oferta: se o parceiro informado é um site conhecido (Buser, ClickBus...), oferece a pesquisa nele.
           const known = (it.partner || it.source) && searchGroups.flatMap((g) => g.sites).find((x) => x.name.toLowerCase() === String(it.partner || it.source).trim().toLowerCase());
           const partnerLink = reserveLink(it.category);
+          const info = classified ? null : itemInfoLink(it); // lugar da Wikipédia: página informativa, sem "sponsored"
           const link = classified
             ? { url: classified.href, label: classified.label }
-            : known
+            : info
+              ? { url: info.href, label: info.label, rel: info.rel }
+              : known
               ? { url: searchUrl(known.domain, `${it.label} ${it.carrier ?? ''}`.trim()), label: `Ver no ${known.name}` }
               : partnerLink ? { url: partnerLink.url, label: `Ver no ${partnerLink.name}` } : null;
           return (
@@ -121,13 +125,16 @@ export function TripPlan({ draft, setDraft }) {
                 return <span className={`plan-badge badge-${kind}`}>{text}{it.adjusted ? ' (ajustado)' : ''}</span>;
               })()}
               {priceContext(it) && <small className="plan-price-meta">{priceContext(it)}</small>}
+              {it.urlClass === 'informational' && it.source && (
+                <small className="plan-source">Fonte: {it.source} · só informação sobre o lugar, sem preço nem disponibilidade.</small>
+              )}
               {String(it.currency ?? '').trim() && it.currency.trim().toUpperCase() !== 'BRL' && (
                 <small className="plan-currency">
                   Moeda original: {it.currency.trim().toUpperCase()}. Fora do total: sem cotação para BRL (o câmbio não é aplicado automaticamente).
                 </small>
               )}
               {link && (
-                <a href={link.url} target="_blank" rel="noopener noreferrer sponsored" className="plan-reserve">
+                <a href={link.url} target="_blank" rel={link.rel ?? 'noopener noreferrer sponsored'} className="plan-reserve">
                   {link.label} <ArrowUpRight size={13} aria-hidden="true" />
                 </a>
               )}

@@ -41,7 +41,8 @@ describe('Bloco 1: procedência e quantidades', () => {
     const old = { id: 'camping:x', kind: 'camp_site', name: 'Camping Velho', dates: { from: '', to: '' }, contact: {}, transport: { status: 'not_calculated' }, cost: { status: 'paid_reference', price: { amount: 30, currency: 'BRL' }, text: 'R$ 30' }, source: { name: 'OSM' } };
     const s = planSummary({ items: [], stays: [old] }, NOW);
     expect(s.knownTotal).toBe(0);
-    expect(s.lodging[0]).toMatchObject({ amount: null, status: 'unknown', reason: 'valor não informado' });
+    expect(s.lodging[0]).toMatchObject({ amount: null, status: 'unknown', legacyReference: true });
+    expect(s.lodging[0].reason).toMatch(/valor de referência da fonte \(R\$ 30,00\), mas sem unidade e noites estruturadas/);
     expect(() => planSummary({ items: [{ id: 'i', category: 'Hospedagem', label: 'x', amount: '100,00' }], stays: [old], people: undefined }, NOW)).not.toThrow();
   });
   it('addStay e updateStay preservam o resto da entrada ao gravar quartos e valor próprio', () => {
@@ -57,25 +58,25 @@ describe('Bloco 2: cálculo pelo motor', () => {
     const s = sum([stay('a', pricing())]);
     expect(s.confirmedTotal).toBe(480);
     expect(row(s, 'a')).toMatchObject({ amount: 480, status: 'published', basis: 'source', used: { people: 2, rooms: null, nights: 3 }, multiplier: 6, price: { amount: 80, currency: 'BRL', source: 'OpenStreetMap', observedAt: '2026-11-01T00:00:00.000Z' } });
-    expect(s.breakdown).toEqual({ source: 480, user: 0, estimate: 0 });
+    expect(s.breakdown).toEqual({ confirmed: 0, published: 480, user: 0, estimate: 0 });
   });
   it('quarto/noite: valor × quartos × noites; sem quartos informados fica pendente (não assume pessoas/2)', () => {
     const room = pricing({ amount: 200, unit: { basis: 'room', period: 'night' } });
     expect(row(sum([stay('a', room, { rooms: '2' })]), 'a').amount).toBe(1200);
     const noRooms = sum([stay('a', room)], { people: '4' });
-    expect(row(noRooms, 'a')).toMatchObject({ amount: null, reason: 'número de quartos não informado' });
+    expect(row(noRooms, 'a')).toMatchObject({ amount: null, reasons: ['quantidade de quartos não informada'] });
     expect(noRooms.knownTotal).toBe(0);
   });
   it('grupo/uma vez: só o valor total digitado pela pessoa, sem multiplicar, e separado do valor da fonte', () => {
     const e = stay('a', pricing(), { userPrice: { text: '500', amount: 500, currency: 'BRL', enteredAt: NOW.toISOString() } });
     const s = sum([e], { people: '4' });
     expect(row(s, 'a')).toMatchObject({ amount: 500, basis: 'user', multiplier: 1 });
-    expect(s.breakdown).toEqual({ source: 0, user: 500, estimate: 0 });
+    expect(s.breakdown).toEqual({ confirmed: 0, published: 0, user: 500, estimate: 0 });
     expect(e.cost.quote.amount).toBe(80); // o valor publicado pela fonte continua guardado
     expect(stayLodgingLine({ ...e, userPrice: { amount: 0 } }, { people: 2 }, NOW).price.origin.name).toBe('OpenStreetMap'); // valor zero não vale como valor próprio
   });
   it('falta de pessoas, de datas ou datas invertidas: pendente com motivo próprio, nunca zero', () => {
-    expect(row(sum([stay('a', pricing())], { people: '' }), 'a')).toMatchObject({ amount: null, reason: 'número de pessoas não informado' });
+    expect(row(sum([stay('a', pricing())], { people: '' }), 'a')).toMatchObject({ amount: null, reasons: ['quantidade de viajantes não informada'] });
     expect(row(sum([stay('a', pricing(), { dates: { from: '', to: '' } })]), 'a').reason).toMatch(/datas de entrada e saída não informadas/);
     expect(row(sum([stay('a', pricing(), { dates: { from: '2026-12-04', to: '2026-12-01' } })]), 'a').reason).toMatch(/datas inválidas/);
     expect(sum([stay('a', pricing(), { dates: { from: '', to: '' } })]).knownTotal).toBe(0);
@@ -90,7 +91,7 @@ describe('Bloco 2: cálculo pelo motor', () => {
   it('preço vencido não conta como publicado/confirmado: entra como estimativa', () => {
     const s = sum([stay('a', pricing({ observedAt: '2026-01-01T00:00:00Z' }))]);
     expect(row(s, 'a')).toMatchObject({ amount: 480, status: 'stale' });
-    expect(s.breakdown).toEqual({ source: 0, user: 0, estimate: 480 });
+    expect(s.breakdown).toEqual({ confirmed: 0, published: 0, user: 0, estimate: 480 });
     expect(s.confirmedTotal).toBe(0);
   });
   it('validade: confirmado vale 30 dias, publicado 180; confirmado com 40 dias fica desatualizado', () => {

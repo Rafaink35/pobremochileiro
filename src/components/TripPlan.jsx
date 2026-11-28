@@ -121,6 +121,11 @@ export function TripPlan({ draft, setDraft }) {
                 return <span className={`plan-badge badge-${kind}`}>{text}{it.adjusted ? ' (ajustado)' : ''}</span>;
               })()}
               {priceContext(it) && <small className="plan-price-meta">{priceContext(it)}</small>}
+              {String(it.currency ?? '').trim() && it.currency.trim().toUpperCase() !== 'BRL' && (
+                <small className="plan-currency">
+                  Moeda original: {it.currency.trim().toUpperCase()}. Fora do total: sem cotação para BRL (o câmbio não é aplicado automaticamente).
+                </small>
+              )}
               {link && (
                 <a href={link.url} target="_blank" rel="noopener noreferrer sponsored" className="plan-reserve">
                   {link.label} <ArrowUpRight size={13} aria-hidden="true" />
@@ -246,7 +251,23 @@ const fmtObserved = (iso) => (iso ? String(iso).slice(0, 10) : null);
 /** Como a hospedagem entrou no total: valor, unidade, quantidades usadas, fonte e data; ou por que está pendente. */
 export function LodgingCalc({ detail }) {
   if (!detail) return null; // gratuita ou troca de trabalho: não entra no total
-  if (detail.amount === null) return <small className="stay-calc">Fora do total: {detail.reason}.</small>;
+  if (detail.amount === null) {
+    const reasons = detail.reasons?.length ? detail.reasons : [detail.reason];
+    return (
+      <div className="stay-calc">
+        <small>Fora do total:</small>
+        <ul className="plan-pending">
+          {reasons.map((r) => <li key={r}><small>{r}</small></li>)}
+        </ul>
+        {detail.legacyReference && (
+          <small>
+            Esta hospedagem foi guardada antes de o app registrar unidade e noites do preço. Para incluí-la no total, adicione-a de novo pela tela
+            Hospedagem (atualiza o preço da fonte) ou informe abaixo o valor total da estadia. Nada foi alterado automaticamente.
+          </small>
+        )}
+      </div>
+    );
+  }
   const p = detail.price;
   const u = detail.used;
   const counts = [
@@ -293,38 +314,60 @@ function costLabel(cost) {
   }
 }
 
+// Texto de fechamento pela COMPOSIÇÃO real do total (nunca "todos confirmados" com valor só publicado; nunca "definitivo").
 const CLAIM = {
-  confirmed: 'Todos os valores são confirmados ou informados por você.',
-  estimated: 'Há estimativas no total: o gasto real pode ser diferente.',
+  confirmed: 'Todos os valores são confirmados pela fonte ou informados por você. Ainda é o total do seu plano, não um preço final de compra.',
+  published: 'Há valores publicados, ainda não reconfirmados na fonte: confira antes de reservar. Este total não é definitivo.',
+  estimated: 'Há estimativas no total: o gasto real pode ser diferente. Este total não é definitivo.',
   incomplete: 'Resultado parcial: há custos sem valor, o custo real será maior ou igual ao mínimo.',
 };
 
 function PlanTotal({ summary }) {
-  const { essentialMissing = [], limit, unknown, complete, empty, knownTotal, breakdown, contingency, minimumTotal, fit, finalCostClaim, pendingDetails = [], duplicateWarnings = [] } = summary;
+  const { essentialMissing = [], limit, unknown, complete, empty, knownTotal, breakdown, contingency, minimumTotal, fit, finalCostClaim, pendingDetails = [], duplicateWarnings = [], calculable } = summary;
   if (empty) return null;
   const cls = limit === null ? '' : fit === 'over' ? ' over' : fit === 'within' ? ' ok' : '';
+  const pendingList = !complete && (
+    <>
+      <small>{unknown.length} item(ns) sem valor ou sem cálculo, fora do total:</small>
+      <ul className="plan-pending">
+        {pendingDetails.slice(0, 8).map((p) => (
+          <li key={p.key}>
+            <small>{p.label}:{(p.reasons?.length ?? 0) > 1 ? '' : ` ${p.reason}`}</small>
+            {(p.reasons?.length ?? 0) > 1 && (
+              <ul>{p.reasons.map((r) => <li key={r}><small>{r}</small></li>)}</ul>
+            )}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+  if (!calculable) {
+    // Nada entrou no total: não destacar R$ 0,00 (não é o custo da viagem), só o que falta informar.
+    return (
+      <div className="plan-total" role="status">
+        <strong>Ainda não há custos calculáveis</strong>
+        <small>Nenhum valor entrou no total ainda. Isso não quer dizer que a viagem custe zero: veja abaixo o que falta informar.</small>
+        {pendingList}
+        {essentialMissing.length > 0 && <small>Custos essenciais sem nenhum valor no plano: {essentialMissing.join(', ')}.</small>}
+        {limit === null && <small>Defina o orçamento acima para comparar.</small>}
+      </div>
+    );
+  }
+  const unconfirmed = breakdown.published > 0 || breakdown.estimate > 0;
   return (
     <div className={`plan-total${cls}`} role="status">
-      <span>{complete && essentialMissing.length === 0 ? 'Total do plano' : 'Total parcial (só valores informados)'}</span>
+      <span>{complete && essentialMissing.length === 0 ? (unconfirmed ? 'Total do plano (ainda não reconfirmado)' : 'Total do plano') : 'Total parcial (só valores informados)'}</span>
       <strong>{brl(knownTotal)}</strong>
       <dl className="trip-totals">
-        <div><dt>Publicado ou confirmado pela fonte</dt><dd>{brl(breakdown.source)}</dd></div>
+        <div><dt>Confirmado pela fonte</dt><dd>{brl(breakdown.confirmed)}</dd></div>
+        <div><dt>Publicado, não reconfirmado</dt><dd>{brl(breakdown.published)}</dd></div>
         <div><dt>Informado por você</dt><dd>{brl(breakdown.user)}</dd></div>
         <div><dt>Estimado</dt><dd>{brl(breakdown.estimate)}</dd></div>
-        <div><dt>Reserva para imprevistos ({contingency.pct}%)</dt><dd>{contingency.amount !== null ? brl(contingency.amount) : 'não calculada'}</dd></div>
-        <div><dt>Custo mínimo (com reserva)</dt><dd><b>{brl(minimumTotal)}</b></dd></div>
+        <div><dt>Reserva para imprevistos ({contingency.pct}%, sobre o total acima)</dt><dd>{contingency.amount !== null ? brl(contingency.amount) : 'não calculada'}</dd></div>
+        <div><dt>Custo mínimo (total + reserva)</dt><dd><b>{brl(minimumTotal)}</b></dd></div>
       </dl>
       <small>{CLAIM[finalCostClaim]}</small>
-      {!complete && (
-        <>
-          <small>{unknown.length} item(ns) sem valor ou sem cálculo, fora do total:</small>
-          <ul className="plan-pending">
-            {pendingDetails.slice(0, 6).map((p) => (
-              <li key={p.key}><small>{p.label}: {p.reason}</small></li>
-            ))}
-          </ul>
-        </>
-      )}
+      {pendingList}
       {duplicateWarnings.map((w) => (
         <small key={w.kind === 'nome' ? w.stayId : 'geral'} role="status" className="plan-duplicate">
           {w.kind === 'nome'

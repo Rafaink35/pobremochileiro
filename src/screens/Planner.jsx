@@ -82,7 +82,7 @@ export function Planner({ draft, setDraft, onSaveDraft, onSubmit, onNavigate, no
       </div>
       {tab !== 'plano' && (
         <p className="plan-bar" role="status">
-          <b>{activePlanName(draft)}:</b> {planCount} {planCount === 1 ? 'item' : 'itens'} · total parcial {money(summary.knownTotal)}
+          <b>{activePlanName(draft)}:</b> {planCount} {planCount === 1 ? 'item' : 'itens'} · {summary.calculable ? `total parcial ${money(summary.knownTotal)}` : 'ainda sem custos calculáveis'}
           <button type="button" className="back-link" onClick={() => setTab('plano')}>Ver plano →</button>
         </p>
       )}

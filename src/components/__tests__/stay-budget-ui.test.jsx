@@ -33,8 +33,8 @@ describe('viajantes no Planejador', () => {
 describe('hospedagem no orçamento (marcação)', () => {
   it('sem viajantes informados: fora do total, com o motivo explicado, e sem R$ 0 como valor da hospedagem', () => {
     const t = norm(plan(draftWith([STAY()])));
-    expect(t).toContain('Fora do total: número de pessoas não informado');
-    expect(t).toContain('Hostel Pelô: número de pessoas não informado'); // pendência explicativa no painel
+    expect(t).toContain('Fora do total: quantidade de viajantes não informada');
+    expect(t).toContain('Hospedagem: Hostel Pelô: quantidade de viajantes não informada'); // pendência explicativa no painel
     expect(t).not.toMatch(/No total:/);
   });
   it('com viajantes e datas: mostra a conta (valor, unidade, pessoas × noites), fonte, data, moeda e o status', () => {
@@ -49,7 +49,7 @@ describe('hospedagem no orçamento (marcação)', () => {
   it('alterar viajantes, quartos e datas atualiza o orçamento', () => {
     const quarto = rec({}, { ...classifyStayPrice({ status: 'published', amount: 200, currency: 'BRL', unit: { basis: 'room', period: 'night' }, observedAt: daysAgo(5) }, NOW), source: SRC });
     let d = draftWith([{ ...buildStayEntry(quarto, 'hostel', NOW), dates: { from: '2026-12-01', to: '2026-12-04' } }], { people: '2' });
-    expect(plan(d)).toContain('Fora do total: número de quartos não informado');
+    expect(plan(d)).toContain('quantidade de quartos não informada');
     d = { ...d, stays: updateStay(d, d.stays[0].id, { rooms: '2' }).stays };
     expect(norm(plan(d))).toContain(`× 2 quartos × 3 noites = ${brl(1200)}`);
     d = { ...d, stays: updateStay(d, d.stays[0].id, { dates: { from: '2026-12-01', to: '2026-12-06' } }).stays };
@@ -70,7 +70,8 @@ describe('hospedagem no orçamento (marcação)', () => {
     expect(t).toContain(`Valor total informado por você: ${brl(500)} = ${brl(500)}`);
     expect(t).toContain('informado por você');
     expect(t).toMatch(/Informado por você\s+R\$\s?500,00/);
-    expect(t).toMatch(/Publicado ou confirmado pela fonte\s+R\$\s?0,00/);
+    expect(t).toMatch(/Confirmado pela fonte\s+R\$\s?0,00/);
+    expect(t).toMatch(/Publicado, não reconfirmado\s+R\$\s?0,00/);
   });
   it('painel separa fonte, você e estimativa; preço desatualizado vai para estimado', () => {
     const stale = rec({}, { ...classifyStayPrice({ status: 'published', amount: 80, currency: 'BRL', unit: { basis: 'person', period: 'night' }, observedAt: daysAgo(400) }, NOW), source: SRC });
@@ -92,7 +93,7 @@ describe('hospedagem no orçamento (marcação)', () => {
     expect(() => plan({ items: [], stays: [old], days: '3', budget: '' })).not.toThrow();
     const t = norm(plan({ items: [], stays: [old], days: '3', budget: '' }));
     expect(t).toContain('valor de referência R$ 30,00 (unidade e noites não definidas, fora do total)');
-    expect(t).toContain('Fora do total: valor não informado');
+    expect(t).toContain('Fora do total: há um valor de referência da fonte (R$ 30,00), mas sem unidade e noites estruturadas');
   });
 });
 
@@ -104,7 +105,7 @@ describe('dupla contagem na tela', () => {
     expect(t).toContain('Hostel Pelô 3 noites');
     expect(t).toContain('Hostel Pelô');
     expect(t).toContain('Os dois estão somados no total');
-    expect(t).toMatch(/Publicado ou confirmado pela fonte\s+R\$\s?480,00/);
+    expect(t).toMatch(/Publicado, não reconfirmado\s+R\$\s?480,00/);
     expect(t).toMatch(/Informado por você\s+R\$\s?500,00/);
   });
   it('sem relação clara: aviso geral; sem item manual: nenhum aviso', () => {

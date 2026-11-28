@@ -1,6 +1,5 @@
 // Vários planos (cenários) para comparar qual sai mais barato. O plano ATIVO continua em draft.items e draft.stays
 // (assim todo o resto do app segue igual); os outros ficam guardados em draft.plans. Tudo local ao navegador.
-import { parseBRL } from '../../api/fx.js';
 import { planSummary } from './stays.js';
 
 export const CATEGORIES = ['Transporte', 'Hospedagem', 'Comida', 'Passeios', 'Extras'];
@@ -94,15 +93,15 @@ export function comparePlans(d) {
   const days = Number(d.days) > 0 ? Number(d.days) : null;
   const rows = listPlans(d).map((p) => {
     const s = planSummary({ items: p.items, stays: p.stays, budget: d.budget, people: d.people });
-    const byCategory = Object.fromEntries(CATEGORIES.map((c) => [c, 0]));
-    for (const it of p.items) {
-      const n = parseBRL(it.amount ?? '');
-      if (Number.isFinite(n) && byCategory[it.category] !== undefined) byCategory[it.category] += n;
-    }
+    // Por categoria vem do próprio resumo (itens E hospedagens guardadas): a soma das categorias é o total apresentado.
+    const byCategory = Object.fromEntries(CATEGORIES.map((c) => [c, s.byCategory[c] ?? 0]));
     return {
       id: p.id, name: p.name, active: p.active,
       itemCount: p.items.length, stayCount: p.stays.length,
-      total: s.knownTotal, complete: s.complete, empty: s.empty, unknown: s.unknown,
+      total: s.knownTotal, complete: s.complete, empty: s.empty, unknown: s.unknown, calculable: s.calculable,
+      published: s.breakdown.published > 0, estimated: s.estimatedTotal > 0, // composição, só para o texto do veredito
+      reserve: s.contingency.amount, minimumTotal: s.minimumTotal,
+      leftoverWithReserve: s.limit !== null ? s.limit - s.minimumTotal : null, overLimitWithReserve: s.limit !== null && s.minimumTotal > s.limit,
       perDay: days && s.knownTotal > 0 ? s.knownTotal / days : null,
       byCategory, limit: s.limit,
       overLimit: s.limit !== null && s.knownTotal > s.limit,
@@ -115,6 +114,7 @@ export function comparePlans(d) {
   // o total parcial de um plano incompleto é só o mínimo, o custo real dele é maior ou igual.
   const best = complete.length ? complete.reduce((a, b) => (b.total < a.total ? b : a)) : null;
   const cheapest = best && filled.length > 1 && filled.every((r) => r.id === best.id || r.total >= best.total) ? best : null;
-  const lowestPartial = !cheapest && filled.length > 1 ? filled.reduce((a, b) => (b.total < a.total ? b : a)) : null;
+  const countable = filled.filter((r) => r.calculable); // plano sem nenhum valor calculável não é "o menor total"
+  const lowestPartial = !cheapest && filled.length > 1 && countable.length ? countable.reduce((a, b) => (b.total < a.total ? b : a)) : null;
   return { rows, cheapestId: cheapest?.id ?? null, lowestPartialId: lowestPartial?.id ?? null, comparable: filled.length > 1 && filled.every((r) => r.complete) };
 }

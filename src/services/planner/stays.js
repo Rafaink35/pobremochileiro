@@ -122,6 +122,9 @@ export function stayNights(dates) {
 }
 
 const USER_ORIGIN = 'Informado por você';
+const moneyText = (amount, currency = 'BRL') => {
+  try { return new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(amount).replace(/\u00a0/g, ' '); } catch { return `${amount} ${currency}`; }
+};
 const USER_UNIT = { basis: 'group', period: 'once' };
 
 /** Valor total da estadia digitado pela pessoa (`stay.userPrice`): { text, amount, currency:'BRL', enteredAt }. Só vale se amount > 0. */
@@ -143,17 +146,30 @@ export function stayLodgingLine(stay, { people } = {}, now = new Date()) {
   const base = { key: `stay-${stay.id}`, category: 'lodging', label: `Hospedagem: ${stay.name}`, essential: false };
   const n = stayNights(stay.dates);
   const context = { people: parseCount(people) ?? undefined, rooms: parseCount(stay.rooms) ?? undefined, nights: n.state === 'ok' ? n.nights : undefined };
-  const pending = (reason) => ({ ...base, price: unknownPrice(), reasonIfUnknown: reason, context });
+  // Pendente com TODOS os motivos ao mesmo tempo (nenhum fica escondido atrás de outro). `reasons` vai junto na linha.
+  const pending = (...reasons) => ({ ...base, price: unknownPrice(), reasonIfUnknown: reasons.join('; '), reasons, context });
 
   const up = userStayPrice(stay);
   if (up) {
     return { ...base, context, price: createPrice({ status: 'confirmed', amount: up.amount, currency: 'BRL', unit: USER_UNIT, origin: { sourceId: 'plano', name: USER_ORIGIN }, collectedAt: up.enteredAt ?? now.toISOString() }) };
   }
   const q = stay.cost?.quote;
-  if (!q) return pending('valor não informado');
+  if (!q) {
+    // Hospedagem salva antes da E5.1: há valor de referência da fonte, mas sem unidade nem noites estruturadas (não é migrado sozinho).
+    const ref = stay.cost?.status === COST_STATUS.PAID_REFERENCE ? stay.cost.price : null;
+    if (ref && Number.isFinite(Number(ref.amount))) {
+      return { ...pending(`há um valor de referência da fonte (${moneyText(ref.amount, ref.currency)}), mas sem unidade e noites estruturadas: ele não entra no total`), legacyReference: true };
+    }
+    return pending('valor não informado');
+  }
   if (!q.unit) return pending('unidade do preço não comprovada pela fonte (fora do total)');
-  if (n.state === 'missing') return pending('datas de entrada e saída não informadas (noites pendentes)');
-  if (n.state === 'invalid') return pending('datas inválidas: a saída precisa ser depois da entrada');
+  const missing = [];
+  if (n.state === 'missing') missing.push('datas de entrada e saída não informadas (noites pendentes)');
+  if (n.state === 'invalid') missing.push('datas inválidas: a saída precisa ser depois da entrada');
+  if (q.unit.basis === 'person' && !context.people) missing.push('quantidade de viajantes não informada');
+  if (q.unit.basis === 'room' && !context.rooms) missing.push('quantidade de quartos não informada');
+  if (q.currency !== 'BRL') missing.push(`preço em ${q.currency} sem cotação para BRL`);
+  if (missing.length) return pending(...missing);
   const price = createPrice({
     status: q.originalStatus === 'confirmed' ? 'confirmed' : 'published', amount: q.amount, currency: q.currency, unit: q.unit,
     origin: { sourceId: 'stay-finder', name: q.source?.name ?? 'Stay Finder' }, collectedAt: q.observedAt, validUntil: q.expiresAt,
@@ -190,14 +206,22 @@ export const ITEM_STATUS = Object.freeze({ MANUAL: 'manual', CONFIRMED: 'confirm
 
 const PLAN_UNIT = { basis: 'group', period: 'once' };
 const CATEGORY_KEY = { Transporte: 'transport', Hospedagem: 'lodging', Comida: 'food', Passeios: 'activities', Extras: 'other' };
+const CATEGORY_LABEL = { transport: 'Transporte', lodging: 'Hospedagem', food: 'Comida', activities: 'Passeios', other: 'Extras' };
 
 // Valor do item como preço do motor de orçamento: estimativa e desatualizado contam como ESTIMADO; o resto como conhecido.
+// Moeda do item: sem campo `currency` vale BRL (convenção do plano: o campo de valor é em R$). Com moeda, ela é preservada e o
+// motor deixa o item pendente se não houver cotação (nada de câmbio automático).
+const itemCurrency = (item) => String(item.currency ?? '').trim().toUpperCase() || 'BRL';
+
 function itemPrice(item, amount, nowIso) {
+  const currency = itemCurrency(item);
   const estimated = item.status === ITEM_STATUS.ESTIMATE || item.status === ITEM_STATUS.STALE;
-  if (estimated) return createPrice({ status: 'estimate', amount, currency: 'BRL', unit: PLAN_UNIT, note: 'Estimativa vinda da descoberta (não é preço confirmado).' });
+  if (estimated) return createPrice({ status: 'estimate', amount, currency, unit: PLAN_UNIT, note: 'Estimativa vinda da descoberta (não é preço confirmado).' });
+  const fromSource = item.status === ITEM_STATUS.PUBLISHED || item.status === ITEM_STATUS.CONFIRMED;
   return createPrice({
-    status: 'confirmed', amount, currency: 'BRL', unit: PLAN_UNIT, collectedAt: nowIso,
-    origin: { sourceId: 'plano', name: item.status === ITEM_STATUS.PUBLISHED || item.status === ITEM_STATUS.CONFIRMED ? 'Descoberta' : 'Informado por você' },
+    // "publicado" continua publicado para o motor (E5.3): só "confirmado" é tratado como confirmado.
+    status: item.status === ITEM_STATUS.PUBLISHED ? 'published' : 'confirmed', amount, currency, unit: PLAN_UNIT, collectedAt: nowIso,
+    origin: { sourceId: 'plano', name: fromSource ? 'Descoberta' : 'Informado por você' },
   });
 }
 
@@ -211,9 +235,11 @@ export function planSummary(draft, now = new Date()) {
   for (const [i, it] of (draft.items ?? []).entries()) {
     const label = it.label?.trim() || it.category;
     const n = parseBRL(it.amount ?? '');
+    const badCurrency = !/^[A-Z]{3}$/.test(itemCurrency(it));
     lines.push({
       key: `item-${i}`, category: CATEGORY_KEY[it.category] ?? 'other', label, essential: false,
-      price: Number.isFinite(n) ? itemPrice(it, n, now.toISOString()) : unknownPrice(), reasonIfUnknown: 'valor não informado',
+      price: Number.isFinite(n) && !badCurrency ? itemPrice(it, n, now.toISOString()) : unknownPrice(),
+      reasonIfUnknown: Number.isFinite(n) && badCurrency ? `moeda inválida (${String(it.currency).slice(0, 12)})` : 'valor não informado',
     });
   }
   for (const s of draft.stays ?? []) {
@@ -241,23 +267,31 @@ export function planSummary(draft, now = new Date()) {
     return {
       id: s.id, name: s.name, amount: l.total.amount, status: l.total.status,
       reason: l.total.status === 'unknown' ? pendingByKey.get(l.key)?.reason ?? l.total.reason : null,
+      reasons: l.total.status === 'unknown' ? l.reasons ?? [pendingByKey.get(l.key)?.reason ?? l.total.reason] : [],
+      legacyReference: Boolean(l.legacyReference),
       basis: !known ? null : l.price.origin?.name === USER_ORIGIN ? 'user' : 'source',
       price: known ? { amount: l.price.amount, currency: l.price.currency, unit: l.price.unit, source: l.price.origin?.name ?? null, observedAt: l.price.collectedAt, status: l.price.status } : null,
       used: { people: l.context?.people ?? null, rooms: l.context?.rooms ?? null, nights: l.context?.nights ?? null },
       multiplier: l.total.multiplier ?? null,
     };
   });
-  // Quanto do total vem de fonte, de você e de estimativa (nada misturado sem identificação).
-  const breakdown = { source: 0, user: 0, estimate: 0 };
+  // Composição do total (E5.3), sem misturar: confirmado pela fonte, publicado (não reconfirmado), informado por você e estimado.
+  const breakdown = { confirmed: 0, published: 0, user: 0, estimate: 0 };
+  const byCategory = Object.fromEntries(Object.values(CATEGORY_LABEL).map((c) => [c, 0]));
   for (const l of b.lines) {
     if (l.total.amount === null || l.total.status === 'unknown') continue;
-    if (l.total.status === 'confirmed' || l.total.status === 'published') breakdown[l.price.origin?.name === USER_ORIGIN ? 'user' : 'source'] += l.total.amount;
-    else breakdown.estimate += l.total.amount;
+    if (l.total.status === 'confirmed' || l.total.status === 'published') {
+      breakdown[l.price.origin?.name === USER_ORIGIN ? 'user' : l.total.status] += l.total.amount;
+    } else breakdown.estimate += l.total.amount;
+    const cat = CATEGORY_LABEL[l.category];
+    if (cat) byCategory[cat] += l.total.amount; // por categoria do plano: reconcilia com o total (inclui hospedagens guardadas)
   }
   for (const k of Object.keys(breakdown)) breakdown[k] = Math.round(breakdown[k] * 100) / 100;
+  for (const k of Object.keys(byCategory)) byCategory[k] = Math.round(byCategory[k] * 100) / 100;
+  const calculable = b.lines.some((l) => l.total.status !== 'unknown'); // há ao menos um valor no total (R$ 0,00 sem nada calculável não é custo)
 
   // Custos essenciais sem nenhum valor no plano (transporte, comida e, havendo noites, hospedagem): o resultado é parcial.
-  const hasValue = (key) => lines.some((l) => l.category === key && l.price.status !== 'unknown');
+  const hasValue = (key) => b.lines.some((l) => l.category === key && l.total.status !== 'unknown');
   const empty = (draft.items ?? []).length + (draft.stays ?? []).length === 0;
   const days = Number(draft.days);
   const stays = draft.stays ?? [];
@@ -270,7 +304,9 @@ export function planSummary(draft, now = new Date()) {
   ].filter(Boolean);
   let fit = b.fit;
   if (essentialMissing.length && fit === 'within') fit = 'within_partial';
-  const finalCostClaim = essentialMissing.length ? 'incomplete' : b.finalCostClaim;
+  // 'confirmed' só quando TUDO é confirmado/informado; qualquer valor apenas publicado vira 'published' (nunca "confirmado").
+  let finalCostClaim = essentialMissing.length ? 'incomplete' : b.finalCostClaim;
+  if (finalCostClaim === 'confirmed' && breakdown.published > 0) finalCostClaim = 'published';
   return {
     knownTotal: Math.round((b.knownTotal + b.estimatedTotal) * 100) / 100,
     confirmedTotal: b.knownTotal,
@@ -281,7 +317,9 @@ export function planSummary(draft, now = new Date()) {
     finalCostClaim,
     essentialMissing,
     unknown,
-    pendingDetails: b.pending.map(({ key, category, label, reason }) => ({ key, category, label, reason })),
+    pendingDetails: b.pending.map(({ key, category, label, reason }) => ({ key, category, label, reason, reasons: b.lines.find((x) => x.key === key)?.reasons ?? [reason] })),
+    calculable,
+    byCategory,
     lodging,
     breakdown,
     duplicateWarnings: lodgingDuplicateWarnings(draft, lodging),

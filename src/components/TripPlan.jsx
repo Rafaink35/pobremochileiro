@@ -126,7 +126,9 @@ export function TripPlan({ draft, setDraft }) {
               })()}
               {priceContext(it) && <small className="plan-price-meta">{priceContext(it)}</small>}
               {it.urlClass === 'informational' && it.source && (
-                <small className="plan-source">Fonte: {it.source} · só informação sobre o lugar, sem preço nem disponibilidade.</small>
+                <small className="plan-source">
+                  Fonte: {it.source}{it.source === 'OpenStreetMap' ? ' (© OpenStreetMap contributors, licença ODbL)' : ''} · só informação sobre o lugar, sem preço nem disponibilidade.
+                </small>
               )}
               {String(it.currency ?? '').trim() && it.currency.trim().toUpperCase() !== 'BRL' && (
                 <small className="plan-currency">

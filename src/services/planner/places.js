@@ -50,9 +50,42 @@ export function addPlaceItem(draft, place) {
   return { draft: addPlanItems(draft, [item], 'Passeios'), added: true };
 }
 
-/** Link informativo de um item de lugar: só se o item declara `informational`, vem da Wikipédia e a URL passa na validação. */
+// --- Atrações do OpenStreetMap (E6.2.1): mesmo caminho do lugar da Wikipédia, sem preço, com a página do objeto original como link informativo.
+export const OSM_SOURCE_NAME = 'OpenStreetMap';
+const OSM_OBJECT = /^https:\/\/www\.openstreetmap\.org\/(node|way|relation)\/\d+$/;
+/** URL de objeto do OpenStreetMap (nó, caminho ou relação) ou null. */
+export const osmObjectUrl = (url) => (typeof url === 'string' && OSM_OBJECT.test(url.trim()) ? url.trim() : null);
+
+/** Item de Passeios para uma atração ({ id, name, sources[0].sourceUrl }), ou null sem nome ou sem página de objeto válida. */
+export function attractionItemFrom(a) {
+  const url = osmObjectUrl(a?.sources?.[0]?.sourceUrl);
+  const label = String(a?.name ?? '').trim().slice(0, 120);
+  const sourceId = typeof a?.id === 'string' && /^osm:(node|way|relation)\/\d+$/.test(a.id) ? a.id : null;
+  if (!url || !label || !sourceId) return null;
+  return { label, amount: '', url, urlClass: LINK_CLASS.INFORMATIONAL, source: OSM_SOURCE_NAME, sourceId, partner: '', carrier: '' };
+}
+
+/** A atração já está no plano? Pelo identificador do objeto ou pela URL da página dele. */
+export function attractionInPlan(draft, a) {
+  const item = attractionItemFrom(a);
+  return Boolean(item) && (draft.items ?? []).some((it) => (it.sourceId && it.sourceId === item.sourceId) || (it.url && it.url === item.url));
+}
+
+/** `{ draft, added, reason }` com `reason` 'invalid' | 'duplicate'. Mesmo `addPlanItems` de sempre. */
+export function addAttractionItem(draft, a) {
+  const item = attractionItemFrom(a);
+  if (!item) return { draft, added: false, reason: 'invalid' };
+  if (attractionInPlan(draft, a)) return { draft, added: false, reason: 'duplicate' };
+  return { draft: addPlanItems(draft, [item], 'Passeios'), added: true };
+}
+
+/** Link informativo de um item de lugar: só com a classe `informational` declarada, fonte conhecida (Wikipédia ou OpenStreetMap) e URL válida. */
 export function itemInfoLink(item) {
-  if (!item || item.urlClass !== LINK_CLASS.INFORMATIONAL || item.source !== WIKIPEDIA_SOURCE) return null;
-  if (!articleUrl(item.url) || classifyDeclared(item.url, LINK_CLASS.INFORMATIONAL).cls !== LINK_CLASS.INFORMATIONAL) return null;
-  return { href: item.url.trim(), label: 'Ver informações na Wikipédia', rel: 'noopener noreferrer' };
+  if (!item || item.urlClass !== LINK_CLASS.INFORMATIONAL) return null;
+  if (item.source === WIKIPEDIA_SOURCE) {
+    if (!articleUrl(item.url) || classifyDeclared(item.url, LINK_CLASS.INFORMATIONAL).cls !== LINK_CLASS.INFORMATIONAL) return null;
+    return { href: item.url.trim(), label: 'Ver informações na Wikipédia', rel: 'noopener noreferrer' };
+  }
+  if (item.source === OSM_SOURCE_NAME && osmObjectUrl(item.url)) return { href: item.url.trim(), label: 'Ver informações no OpenStreetMap', rel: 'noopener noreferrer' };
+  return null;
 }

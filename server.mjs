@@ -27,6 +27,7 @@ export const API_ROUTES = {
   '/api/chat': './netlify/functions/chat.mjs',
   '/api/gtfs': './netlify/functions/gtfs.mjs',
   '/api/stays': './netlify/functions/stays.mjs',
+  '/api/attractions': './netlify/functions/attractions.mjs',
 };
 
 async function readBody(req) {

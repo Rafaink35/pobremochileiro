@@ -133,9 +133,10 @@ export function createOsmAdapter({
   requestTimeoutMs = null, // tempo máximo de CADA requisição (null = sem limite; o job de sincronização usa timeout de 180 s do próprio Overpass)
   deadlineMs = null, // prazo TOTAL da operação, esperas incluídas (null = sem limite)
   minAttemptMs = 0, // tempo mínimo útil de uma nova tentativa: sem ele no prazo restante, não repete
+  buildQueryFn = buildQuery, // consulta Overpass de outro domínio (ex.: atrações) reaproveitando todo o transporte; o padrão é a hospedagem
 } = {}) {
   async function fetchRaw(scope, { signal } = {}) {
-    const query = buildQuery(scope);
+    const query = buildQueryFn(scope);
     const key = `${endpoint}|${query}`;
     const hit = cache.get(key);
     if (hit) return { elements: hit, fromCache: true };

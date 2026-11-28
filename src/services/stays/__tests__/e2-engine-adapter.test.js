@@ -161,8 +161,8 @@ describe('E2: guardas estáticas (uma só implementação das regras; nenhum out
     const src = text(join(root, 'src/services/stays/dedupe.js')).split('\n').filter((l) => !l.startsWith('//') && l.trim());
     expect(src).toEqual(["export { groupStayRecords as groupDuplicates } from './dedupe-adapter.js';"]);
   });
-  it('só o adaptador do Stay Finder usa o motor; o chat (lodgingModel) e o roteiro continuam independentes', () => {
-    expect(where(/from '[^']*dedupe\/engine[^']*'/)).toEqual(['src/services/stays/dedupe-adapter.js']);
+  it('só o adaptador do Stay Finder e o das atrações (E6.2.1) usam o motor; o chat (lodgingModel) e o roteiro continuam independentes', () => {
+    expect(where(/from '[^']*dedupe\/engine[^']*'/)).toEqual(['src/services/attractions/dedupe.js', 'src/services/stays/dedupe-adapter.js']);
     expect(where(/from '[^']*dedupe-adapter[^']*'/)).toEqual(['src/services/stays/dedupe.js']);
     expect(text(join(root, 'src/services/lodging/lodgingModel.js'))).not.toMatch(/dedupe\/engine|dedupe-adapter|stays\//);
     expect(text(join(root, 'src/services/roteiro/tools.js'))).toMatch(/dedupeLodgings/);

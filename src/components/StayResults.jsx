@@ -1,5 +1,6 @@
 import { PRICE_CLASS_LABEL } from '../services/stays/price.js';
 import { describePricing } from '../services/stays/legacy.js';
+import { stayLinks } from '../services/stays/stayLinks.js';
 
 const SECTIONS = [
   ['ranked', 'Melhores preços verificados', 'Só concorrem locais com preço confirmado ou publicado, dentro do prazo, na mesma moeda e unidade.'],
@@ -61,6 +62,9 @@ export function StayResults({ meta, records, kindName, onOpen, onAdd, inPlan, on
                     {describePricing(c.pricing) ?? (c.priceText ? `A fonte menciona “${c.priceText}”, sem valor e moeda utilizáveis.` : 'Nenhuma fonte informou preço.')}
                   </small>
                   {c.possibleDuplicates?.length > 0 && <small>Possível duplicata de outro resultado (não unificada).</small>}
+                  {stayLinks(c).map((l) => (
+                    <a key={l.href} className="btn-outline" href={l.href} target="_blank" rel={l.rel}>{l.label}</a>
+                  ))}
                   <button className="btn-outline" onClick={() => onOpen(c)}>Ver detalhes</button>
                   <button className="btn-outline" onClick={() => onAdd(c)} disabled={inPlan(c)}>{inPlan(c) ? 'No planejador ✓' : 'Adicionar ao planejador'}</button>
                 </li>

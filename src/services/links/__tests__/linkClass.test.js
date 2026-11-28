@@ -71,3 +71,30 @@ describe('rótulos: só offer fala em comprar ou reservar', () => {
     expect(linkPresentation('')).toBeNull();
   });
 });
+
+describe('classificação declarada pelo adaptador (hospedagem)', () => {
+  it('aceita informational e search só com https, sem credenciais nem porta, preservando a URL original', async () => {
+    const { classifyDeclared } = await import('../linkClass.js');
+    const site = 'https://www.hotel-exemplo.com.br/sobre?utm=1';
+    expect(classifyDeclared(site, 'informational')).toMatchObject({ cls: 'informational', href: site, host: 'www.hotel-exemplo.com.br' });
+    const g = 'https://www.google.com/search?q=Hotel%20site%3Abooking.com';
+    expect(classifyDeclared(g, 'search', { allowedHosts: ['www.google.com'], partner: 'Booking.com' })).toMatchObject({ cls: 'search', href: g, partner: 'Booking.com' });
+  });
+  it('bloqueia http, javascript:, vazio, malformado, credenciais, porta, host fora da lista e destinos internos', async () => {
+    const { classifyDeclared } = await import('../linkClass.js');
+    for (const u of ['http://hotel.com.br', 'javascript:alert(1)', 'data:text/html,x', '', '   ', null, undefined, 7, 'hotel.com.br', 'não é url', 'https://u:p@hotel.com.br', 'https://hotel.com.br:8443/', 'https://localhost/', 'https://x.localhost/', 'https://127.0.0.1/', 'https://10.0.0.5/x', 'https://[::1]/', 'https://intranet/', 'https://hotel .com.br']) {
+      expect(classifyDeclared(u, 'informational').cls, String(u)).toBe('invalid');
+    }
+    expect(classifyDeclared('https://evil.example/search', 'search', { allowedHosts: ['www.google.com'] }).cls).toBe('invalid');
+  });
+  it('nunca promove: offer declarada, classe desconhecida ou invalid são rejeitadas', async () => {
+    const { classifyDeclared } = await import('../linkClass.js');
+    for (const cls of ['offer', 'invalid', 'qualquer', undefined, null]) expect(classifyDeclared('https://hotel.com.br/', cls).cls, String(cls)).toBe('invalid');
+  });
+  it('não regride a classificação de voos: busca do Aviasales continua search e offer continua inalcançável em produção', () => {
+    expect(classifyLink(SEARCH).cls).toBe('search');
+    expect(linkLabel(classifyLink(SEARCH))).toBe('Pesquisar no Aviasales');
+    expect(classifyLink('https://www.hotel.com.br/').cls).toBe('invalid'); // a classe declarada não vaza para o registro de voos
+    expect(classifyLink('https://www.aviasales.com/offer/1').cls).toBe('invalid');
+  });
+});

@@ -3,6 +3,7 @@ import { MapPin, Plus } from 'lucide-react';
 import { TransportSearch } from './TransportSearch.jsx';
 import { externalMapLinks } from '../services/geo.js';
 import { describePricing } from '../services/stays/legacy.js';
+import { stayLinks } from '../services/stays/stayLinks.js';
 
 const yesNo = (v) => (v === true ? 'sim' : v === false ? 'não' : 'não informado');
 const AMENITY_LABEL = {
@@ -54,12 +55,19 @@ function CampingInfo({ c }) {
       <Row label="Horário (texto da fonte)">{c.openingHours}</Row>
       <Row label="Acesso">{c.access}</Row>
       <Row label="Site">
-        {c.website && (
-          <a href={c.website} target="_blank" rel="noopener noreferrer">
-            {c.website}
-          </a>
-        )}
+        {(() => {
+          const site = stayLinks(c).find((l) => l.kind === 'website');
+          if (site) return <a href={site.href} target="_blank" rel={site.rel}>{site.label}</a>;
+          return c.website ? `${c.website} (endereço não aberto: só https é aceito)` : null; // sem link seguro: texto, nunca botão
+        })()}
       </Row>
+      {stayLinks(c).some((l) => l.kind === 'search') && (
+        <Row label="Ver ou pesquisar">
+          {stayLinks(c).filter((l) => l.kind === 'search').map((l) => (
+            <a key={l.href} href={l.href} target="_blank" rel={l.rel}>{l.label}</a>
+          ))}
+        </Row>
+      )}
       <Row label="Telefone">{c.phone}</Row>
       <Row label="E-mail">{c.email}</Row>
       <p className="flights-note">

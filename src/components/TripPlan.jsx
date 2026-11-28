@@ -2,6 +2,7 @@ import { ArrowUpRight, Plus, Trash2 } from 'lucide-react';
 import { parseBRL } from '../api/fx.js';
 import { partners } from '../data/partners.js';
 import { linkPresentation } from '../services/links/linkClass.js';
+import { stayLinks } from '../services/stays/stayLinks.js';
 import { searchGroups, searchUrl } from '../data/searchSites.js';
 import { COST_STATUS, planSummary, removeStay, TRANSPORT_STATUS, updateStay } from '../services/planner/stays.js';
 
@@ -203,18 +204,15 @@ export function TripPlan({ draft, setDraft }) {
   );
 }
 
-/** Onde reservar: site do próprio local e pesquisa nos parceiros de hospedagem. Sem preço inventado. */
+/** Ver ou pesquisar: site do próprio local (página informativa) e pesquisas nos parceiros. Não há oferta nem reserva aqui. */
 function StayBooking({ st }) {
-  const query = `${st.name} ${st.city ?? ''}`.trim();
-  const sites = st.kind === 'hotel' ? [['Booking.com', 'booking.com']] : st.kind === 'hostel' ? [['Hostelworld', 'hostelworld.com'], ['Booking.com', 'booking.com']] : [];
-  const website = st.contact?.website && /^https?:\/\//i.test(st.contact.website) ? st.contact.website : null;
-  if (!website && sites.length === 0) return null;
+  const links = stayLinks(st);
+  if (links.length === 0) return null; // sem destino seguro e válido, nenhum botão
   return (
     <span className="plan-booking">
-      Onde reservar:{' '}
-      {website && <a href={website} target="_blank" rel="noopener noreferrer">site do local</a>}
-      {sites.map(([name, domain]) => (
-        <a key={domain} href={searchUrl(domain, query)} target="_blank" rel="noopener noreferrer">{name}</a>
+      Ver ou pesquisar:{' '}
+      {links.map((l) => (
+        <a key={l.href} href={l.href} target="_blank" rel={l.rel}>{l.label}</a>
       ))}
     </span>
   );

@@ -61,3 +61,31 @@ export function linkPresentation(url, registry = LINK_REGISTRY) {
   const label = linkLabel(info);
   return label ? { ...info, label } : null;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Classificação DECLARADA pelo adaptador (roadmap 6.2): o adaptador afirma a classe a partir de evidência da fonte (o campo
+// `website` do cadastro; uma busca montada por código) e este código só valida a SEGURANÇA da URL. A classe nunca é inferida
+// da URL e nunca é "promovida": só `informational` e `search` são aceitas; `offer` declarada é rejeitada (oferta específica
+// exige registro com host e caminho, acima).
+const DECLARABLE = Object.freeze([LINK_CLASS.INFORMATIONAL, LINK_CLASS.SEARCH]);
+const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+
+/**
+ * `declaredClass`: 'informational' | 'search'. `allowedHosts` (opcional): se dado, o host precisa estar na lista (usado para
+ * buscas geradas por código). Página informativa de terceiros: host público com ponto, sem IP literal nem localhost.
+ * Nunca lança. Devolve o mesmo formato de `classifyLink` (`href` é a URL original, sem alteração).
+ */
+export function classifyDeclared(url, declaredClass, { allowedHosts = null, partner = null } = {}) {
+  if (!DECLARABLE.includes(declaredClass) || typeof url !== 'string') return INVALID;
+  const raw = url.trim();
+  if (!raw || /\s/.test(raw)) return INVALID;
+  let u;
+  try { u = new URL(raw); } catch { return INVALID; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return INVALID;
+  const host = u.hostname.toLowerCase();
+  if (allowedHosts && !allowedHosts.includes(host)) return INVALID;
+  if (declaredClass === LINK_CLASS.INFORMATIONAL) {
+    if (!host.includes('.') || host === 'localhost' || host.endsWith('.localhost') || IPV4.test(host) || host.startsWith('[')) return INVALID;
+  }
+  return { cls: declaredClass, href: raw, host, partner };
+}

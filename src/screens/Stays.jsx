@@ -7,8 +7,9 @@ import { StayResults } from '../components/StayResults.jsx';
 import { filterLodgings } from '../services/lodging/lodgingModel.js';
 import { filterOpportunities } from '../services/workExchange/opportunity.js';
 import { fetchApprovedOpportunities } from '../api/workExchange.js';
-import { addStay, buildStayEntry } from '../services/planner/stays.js';
+import { addStay } from '../services/planner/stays.js';
 import { PlaceDetail } from '../components/PlaceDetail.jsx';
+import { stayEntryForPlan, stayLinks } from '../services/stays/stayLinks.js';
 import { hasBackend } from '../api/supabase.js';
 import { activePlanName } from '../services/planner/plans.js';
 import { partners } from '../data/partners.js';
@@ -95,7 +96,9 @@ export function Stays({ draft, setDraft, notify, onNavigate }) {
   };
 
   const addToPlan = (kind, item) => {
-    const { draft: next, added } = addStay(draft, buildStayEntry(item, kind));
+    // O id continua `${aba}:${id}` (planos já salvos e "No planejador ✓" seguem valendo), mas o TIPO do local é o do próprio
+    // registro: os links do planejador saem do mesmo resolvedor e do mesmo tipo que a lista e o detalhe usam.
+    const { draft: next, added } = addStay(draft, stayEntryForPlan(item, kind));
     if (added) {
       setDraft(() => next);
       notify(`Adicionado ao ${activePlanName(draft)}.`);
@@ -309,13 +312,15 @@ function CommunityLinks({ tab, place, onWork }) {
   );
 }
 
-/** O OpenStreetMap não traz preço de hotel/hostel: mostramos onde conferir, sem inventar valor. */
-function PriceLinks({ tab, place }) {
+/** O OpenStreetMap não traz preço de hotel/hostel: oferecemos uma PESQUISA no parceiro, sem inventar valor nem reserva. */
+export function PriceLinks({ tab, place }) {
   const partner = partners.find((p) => p.id === PARTNER_ID[tab] && p.url.startsWith('https://'));
-  const query = `${tab === 'hostel' ? 'hostel' : 'hotel'} ${place}`.trim();
+  // Mesmo resolvedor da lista, do detalhe e do planejador: pousada não tem pesquisa de parceiro, hotel só Booking, hostel os dois.
+  const searches = stayLinks({ name: `${tab === 'hostel' ? 'hostel' : 'hotel'} ${place}`.trim(), kind: tab }).filter((l) => l.kind === 'search');
+  if (!partner && searches.length === 0) return null; // sem destino válido, nenhum botão
   return (
     <div className="flights-note" role="note">
-      <p>O mapa não informa preço nem disponibilidade. Para ver valores e reservar, confira nos sites:</p>
+      <p>O mapa não informa preço nem disponibilidade. Os botões abaixo abrem uma pesquisa no Google restrita ao site do parceiro: são pesquisas, não ofertas nem reservas confirmadas. Confira preço e disponibilidade no próprio parceiro.</p>
       <ul className="flex-list">
         {partner && (
           <li>
@@ -323,10 +328,10 @@ function PriceLinks({ tab, place }) {
             <a className="btn-outline" href={partner.url} target="_blank" rel="noopener noreferrer sponsored">Ver preços</a>
           </li>
         )}
-        {[['Booking.com', 'booking.com'], ['Hostelworld', 'hostelworld.com']].map(([name, domain]) => (
-          <li key={domain}>
-            <span><b>{name}</b> · pesquisa no site</span>
-            <a className="btn-outline" href={searchUrl(domain, query)} target="_blank" rel="noopener noreferrer">Pesquisar</a>
+        {searches.map((l) => (
+          <li key={l.href}>
+            <span><b>{l.partner}</b> · pesquisa no site do parceiro</span>
+            <a className="btn-outline" href={l.href} target="_blank" rel={l.rel}>{l.label}</a>
           </li>
         ))}
       </ul>

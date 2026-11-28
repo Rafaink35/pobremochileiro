@@ -4,6 +4,7 @@
 // rótulo daqui diz "reservar" ou "comprar", e sem URL segura e válida não há link.
 import { searchUrl } from '../../data/searchSites.js';
 import { LINK_CLASS, classifyDeclared } from '../links/linkClass.js';
+import { buildStayEntry } from '../planner/stays.js';
 
 const GOOGLE_HOSTS = Object.freeze(['www.google.com', 'google.com']);
 // Mesma regra do planejador antes desta missão: hotel → Booking.com; hostel → Hostelworld e Booking.com. Outros tipos: sem busca.
@@ -12,6 +13,22 @@ const SEARCH_SITES = Object.freeze({
   hostel: [['Hostelworld', 'hostelworld.com'], ['Booking.com', 'booking.com']],
 });
 const NO_NAME = 'Local sem nome';
+
+/**
+ * Tipo do registro que o resolvedor lê: o `kind` que o próprio registro já traz (hotel, hostel, guest_house, camp_site...).
+ * Sem ele (registro sem tipo), vale o `fallback`. O tipo da ABA da tela nunca decide os links de um local que a fonte classificou.
+ */
+export const stayKindOf = (record, fallback = null) => (typeof record?.kind === 'string' && record.kind ? record.kind : fallback);
+
+/**
+ * Entrada do planejador para um local do Stay Finder. O id usa o prefixo `${grupo}:${id}` (planos já salvos e "No planejador ✓"
+ * seguem valendo), mas o TIPO é o do próprio registro: lista, detalhe e planejador leem os links do mesmo tipo.
+ * Trabalho em troca não tem tipo de registro e fica como está.
+ */
+export function stayEntryForPlan(item, kind) {
+  const entry = buildStayEntry(item, kind);
+  return kind === 'work_exchange' ? entry : { ...entry, kind: stayKindOf(item, kind) };
+}
 
 /** Rótulo do site do próprio local. */
 export const websiteLabel = (host) => `Ver informações no site do local (${host.replace(/^www\./, '')})`;
@@ -35,7 +52,7 @@ export function stayLinks(stay) {
     const query = `${name} ${stay.city ?? ''}`.trim();
     for (const [partner, domain] of sites) {
       const s = classifyDeclared(searchUrl(domain, query), LINK_CLASS.SEARCH, { allowedHosts: GOOGLE_HOSTS, partner });
-      if (s.cls === LINK_CLASS.SEARCH) out.push({ cls: s.cls, kind: 'search', href: s.href, host: s.host, label: searchLabel(partner), rel: 'noopener noreferrer' });
+      if (s.cls === LINK_CLASS.SEARCH) out.push({ cls: s.cls, kind: 'search', href: s.href, host: s.host, partner, label: searchLabel(partner), rel: 'noopener noreferrer' });
     }
   }
   return out;

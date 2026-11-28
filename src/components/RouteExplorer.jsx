@@ -10,7 +10,8 @@ import { partners } from '../data/partners.js';
 import { parseBRL } from '../api/fx.js';
 import { airlineName } from '../data/airlines.js';
 import { addPlanItems, activePlanName } from '../services/planner/plans.js';
-import { addStay, buildStayEntry } from '../services/planner/stays.js';
+import { addStay } from '../services/planner/stays.js';
+import { stayEntryForPlan } from '../services/stays/stayLinks.js';
 import { linkPresentation } from '../services/links/linkClass.js';
 import { flightPlanMeta } from './TripPlan.jsx';
 
@@ -49,6 +50,11 @@ function GroundLinks({ option, origin, destination }) {
     </div>
   );
 }
+
+// Hotéis do destino: o id mantém o prefixo hotel/hostel de sempre (planos salvos e "No plano ✓" seguem valendo), mas o TIPO
+// guardado é o do registro (pousada continua pousada), e assim os links do planejador são os mesmos da lista e do detalhe.
+export const routeHotelGroup = (h) => (h.kind === 'hostel' ? 'hostel' : 'hotel');
+export const routeHotelEntry = (h) => stayEntryForPlan(h, routeHotelGroup(h));
 
 export function OptionRow({ option, origin, destination, onAdd, added, flightMeta = null }) {
   const isFlight = option.kind === OPTION_KIND.FLIGHT;
@@ -131,11 +137,11 @@ export function RouteExplorer({ onNavigate, draft, setDraft, notify }) {
     notify?.(`Adicionado ao ${activePlanName(draft)}.`);
   };
   const addHotel = (h) => {
-    const { draft: next, added } = addStay(draft, buildStayEntry(h, h.kind === 'hostel' ? 'hostel' : 'hotel'));
+    const { draft: next, added } = addStay(draft, routeHotelEntry(h));
     if (added) setDraft(() => next);
     notify?.(added ? `Adicionado ao ${activePlanName(draft)}.` : 'Esse local já está no plano.');
   };
-  const hotelInPlan = (h) => (draft?.stays ?? []).some((st) => st.id === `${h.kind === 'hostel' ? 'hostel' : 'hotel'}:${h.id}`);
+  const hotelInPlan = (h) => (draft?.stays ?? []).some((st) => st.id === `${routeHotelGroup(h)}:${h.id}`);
   const [form, setForm] = useState({ origin: '', destination: '', month: '', adults: '1' });
   const [state, setState] = useState({ status: 'idle', error: '', options: [], origin: null, destination: null, approximate: false });
   const [hotels, setHotels] = useState({ status: 'idle', records: [], message: '' });

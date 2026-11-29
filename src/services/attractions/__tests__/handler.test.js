@@ -20,6 +20,14 @@ describe('/api/attractions', () => {
     expect((await handler(req(''), { env: {} })).status).toBe(400);
     expect((await handler(req(`q=${'x'.repeat(130)}`), { env: {} })).status).toBe(400);
   });
+  it('repassa id e bilhete (t) ao serviço e NÃO repassa cc: o país não vem da URL', async () => {
+    const seen = [];
+    const service = { search: async (a) => { seen.push(a); return { status: 'ok', items: [] }; } };
+    await handler(req('lat=-25.5&lon=-54.5&name=Foz&id=relation/297473&t=v1.abc.def&cc=PY&r=25000'), { service, env: {} });
+    expect(seen[0]).toMatchObject({ id: 'relation/297473', ticket: 'v1.abc.def', radiusM: '25000' });
+    expect(seen[0]).not.toHaveProperty('countryCode');
+    expect(JSON.stringify(seen[0])).not.toContain('PY');
+  });
   it('categoria inválida vira 400; erro interno não vaza detalhes', async () => {
     expect((await handler(req('q=Paraty&category=historic'), { service: { search: async () => ({ status: 'invalid', message: 'Categoria inválida.', items: null }) }, env: {} })).status).toBe(400);
     const res = await handler(req('q=Paraty'), { service: { search: async () => { throw new Error('segredo interno'); } }, env: {} });

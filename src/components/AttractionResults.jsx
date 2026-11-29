@@ -5,6 +5,15 @@ import { ATTRACTION_CATEGORIES, CATEGORY_LABEL } from '../services/attractions/m
 import { osmObjectUrl } from '../services/planner/places.js';
 import { stayLinks } from '../services/stays/stayLinks.js';
 
+// Aviso exibido SÓ quando o servidor diz que a busca não teve filtro de país (`scope.countryFilter === 'none'`); a interface nunca deduz isso.
+export const NO_COUNTRY_FILTER_NOTICE = 'Esta busca não possui filtro de país. Os resultados podem incluir atrações de países vizinhos.';
+/** Destino escolhido (candidato ou destino da resposta) → o que se reenvia ao servidor. `id` e `ticket` é que validam país e identificador; país digitado/guardado no cliente nunca é enviado. */
+export const destinationChoice = (d) => ({ lat: d.lat, lon: d.lon, name: d.name, label: d.label, id: d.id, ticket: d.ticket, regionCode: d.regionCode, radiusM: d.radiusM });
+/** Parâmetros de /api/attractions: por coordenadas (destino já escolhido, com id e bilhete; `sf` = escopo da 1ª página, só em "Mostrar mais") ou pelo termo digitado. */
+export const attractionParams = (extra, term, category, limit) => (extra.lat != null
+  ? { lat: extra.lat, lon: extra.lon, name: extra.name, label: extra.label, id: extra.id, t: extra.ticket, rc: extra.regionCode, r: extra.radiusM, sf: extra.scopeFingerprint, category, limit }
+  : { q: term, category, limit });
+
 const km = (m) => (m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`);
 const dateOf = (iso) => (iso ? String(iso).slice(0, 10) : null);
 
@@ -37,12 +46,20 @@ export function AttractionCard({ item: a, onAdd, inPlan }) {
 }
 
 /** Resultado da consulta já recebido (sem estado): cobre os estados da tela e é o que os testes renderizam. */
-export function AttractionOutcome({ result, onPick, onMore, loadingMore = false, onAdd, inPlan }) {
+export function AttractionOutcome({ result, onPick, onMore, onRestart, loadingMore = false, onAdd, inPlan }) {
   if (!result) return null;
   const { status } = result;
   if (status === 'loading') return <p className="places-note" role="status">Procurando atrações…</p>;
   if (status === 'disabled') return <p className="places-note" role="status">{result.message ?? 'A busca de atrações ainda não está ativada neste ambiente.'}</p>;
   if (status === 'unavailable') return <p className="places-note" role="alert">{result.message ?? 'A fonte de atrações não respondeu agora. Isso não quer dizer que não haja atrações.'}</p>;
+  if (status === 'scope_changed') {
+    return (
+      <div>
+        <p className="places-note" role="status">{result.message}</p>
+        {onRestart && <p><button type="button" className="btn-outline" onClick={onRestart}>Reiniciar busca</button></p>}
+      </div>
+    );
+  }
   if (!result.items) {
     return (
       <div>
@@ -65,6 +82,7 @@ export function AttractionOutcome({ result, onPick, onMore, loadingMore = false,
   return (
     <div>
       {result.demo && <p className="places-note" role="note">Dados de demonstração: não são resultados reais.</p>}
+      {result.scope?.countryFilter === 'none' && <p className="places-note" role="note">{NO_COUNTRY_FILTER_NOTICE}</p>}
       {status === 'partial' && <p className="places-note" role="status">A fonte não respondeu agora: mostrando a cópia mais recente{src.error ? ` (${src.error})` : ''}.</p>}
       {result.items.length === 0 && <p className="places-note" role="status">{result.message}</p>}
       {result.items.length > 0 && (
@@ -102,7 +120,7 @@ export function AttractionResults({ query, fetcher = fetchAttractions, onAdd, in
   const run = async (extra = {}, limit) => {
     setState((s) => ({ ...s, loading: true }));
     const cats = [...selected].join(',');
-    const params = extra.lat != null ? { lat: extra.lat, lon: extra.lon, name: extra.name, label: extra.label, cc: extra.countryCode, rc: extra.regionCode, r: extra.radiusM, category: cats, limit } : { q: term, category: cats, limit };
+    const params = attractionParams(extra, term, cats, limit);
     const result = await fetcher(params);
     if (result.status === 'aborted') { setState((s) => ({ ...s, loading: false })); return; }
     setState({ result, loading: false, destination: result.destination ?? null, limit: limit ?? null });
@@ -110,7 +128,8 @@ export function AttractionResults({ query, fetcher = fetchAttractions, onAdd, in
   const more = () => {
     const d = state.destination;
     const next = (state.result?.counts?.limit ?? 30) + (state.result?.counts?.pageSize ?? 30);
-    return d ? run({ lat: d.lat, lon: d.lon, name: d.name, label: d.label, countryCode: d.countryCode, regionCode: d.regionCode, radiusM: d.radiusM }, next) : run({}, next);
+    // "Mostrar mais" reenvia o escopo da 1ª página: se o servidor não puder mantê-lo (bilhete expirado/inválido), responde scope_changed em vez de buscar outro escopo.
+    return d ? run({ ...destinationChoice(d), scopeFingerprint: state.result?.scope?.fingerprint }, next) : run({}, next);
   };
 
   return (
@@ -122,7 +141,7 @@ export function AttractionResults({ query, fetcher = fetchAttractions, onAdd, in
         ))}
       </div>
       <p><button type="button" className="btn-primary" onClick={() => run({})} disabled={state.loading}><MapPin size={15} aria-hidden="true" /> {state.loading ? 'Procurando…' : 'Procurar atrações'}</button></p>
-      <AttractionOutcome result={state.loading && !state.result ? { status: 'loading' } : state.result} onPick={(c) => run({ lat: c.lat, lon: c.lon, name: c.name, label: c.label, countryCode: c.countryCode, regionCode: c.regionCode, radiusM: c.radiusM })} onMore={more} loadingMore={state.loading} onAdd={onAdd} inPlan={inPlan} />
+      <AttractionOutcome result={state.loading && !state.result ? { status: 'loading' } : state.result} onPick={(c) => run(destinationChoice(c))} onMore={more} onRestart={() => run({})} loadingMore={state.loading} onAdd={onAdd} inPlan={inPlan} />
     </div>
   );
 }

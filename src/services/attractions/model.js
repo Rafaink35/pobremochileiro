@@ -4,6 +4,7 @@
 import { validateCoordinates } from '../geo.js';
 import { OSM_SOURCE } from '../lodging/osmCamping.js';
 import { classifyDeclared } from '../links/linkClass.js';
+import { normalizeCountryTag } from './countries.js';
 
 export const ATTRACTION_CATEGORIES = Object.freeze(['museum', 'viewpoint', 'attraction', 'park', 'beach']);
 export const CATEGORY_LABEL = Object.freeze({ museum: 'Museu', viewpoint: 'Mirante', attraction: 'Atração', park: 'Parque', beach: 'Praia' });
@@ -54,6 +55,7 @@ export function toAttraction(el, { collectedAt }) {
       website: httpsSite(tags.website ?? tags['contact:website']),
       wikidata: wikidata && WIKIDATA.test(wikidata) ? wikidata : null,
       wikipedia: wikipedia && WIKIPEDIA.test(wikipedia) ? wikipedia : null,
+      countryTag: normalizeCountryTag(tags['addr:country']), // só informação da fonte (defesa extra, não é o filtro de país); desconhecido = null
       openingHours: clean(tags.opening_hours), // texto original da fonte, NÃO verificado
       feeTag: clean(tags.fee, 40)?.toLowerCase() ?? null, // observação: não é preço nem garantia de gratuidade
       sources: [{ ...OSM_SOURCE, originalId, sourceUrl: `https://www.openstreetmap.org/${originalId}`, collectedAt, lastEditedAt: el.timestamp ?? null }],
@@ -66,6 +68,7 @@ export function normalizeElements(elements, { collectedAt }) {
   const records = [];
   const rejected = { no_category: 0, no_name: 0, no_coordinates: 0 };
   for (const el of Array.isArray(elements) ? elements : []) {
+    if (el?.type === 'area') continue; // sonda da área do país (osmSource.js): não é atração e não conta como rejeitada
     const r = toAttraction(el, { collectedAt });
     if (r.record) records.push(r.record);
     else rejected[r.rejected] += 1;

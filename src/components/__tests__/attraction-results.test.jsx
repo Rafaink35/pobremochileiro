@@ -1,7 +1,7 @@
 // E6.2.1 (interface): estados da descoberta de atrações, atribuição OSM, links informativos e inclusão no Planejador (sem preço).
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { AttractionCard, AttractionOutcome, AttractionResults } from '../AttractionResults.jsx';
+import { AttractionCard, AttractionOutcome, AttractionResults, NO_COUNTRY_FILTER_NOTICE, attractionParams, destinationChoice } from '../AttractionResults.jsx';
 import { TripPlan } from '../TripPlan.jsx';
 import { createAttractionSearch } from '../../services/attractions/search.js';
 import { normalizeElements } from '../../services/attractions/model.js';
@@ -132,5 +132,73 @@ describe('no Planejador', () => {
     expect(t).toContain('Ainda não há custos calculáveis');
     expect(t).not.toMatch(/Comprar|Reservar|Ver oferta/);
     expect(h).toMatch(/<a [^>]*rel="noopener noreferrer"[^>]*class="plan-reserve"/);
+  });
+});
+
+describe('aviso de busca sem filtro de país (depende só do escopo devolvido pelo servidor)', () => {
+  const SCOPE = (over = {}) => ({ radiusM: 5000, radiusSource: 'fallback', countryFilter: 'none', countryReason: 'sem_bilhete', countryCode: null, ...over });
+  it('o texto é exatamente o aprovado', () => expect(NO_COUNTRY_FILTER_NOTICE).toBe('Esta busca não possui filtro de país. Os resultados podem incluir atrações de países vizinhos.'));
+  it('aparece quando o servidor informa countryFilter "none" (resultado real, parcial ou vazio)', async () => {
+    const r = await run();
+    expect(r.scope.countryFilter).toBe('none'); // o orquestrador sem filtro ativo devolve "none"
+    expect(text(outcome(r))).toContain(NO_COUNTRY_FILTER_NOTICE);
+    expect(text(outcome({ ...r, status: 'partial' }))).toContain(NO_COUNTRY_FILTER_NOTICE);
+    expect(text(outcome({ ...r, items: [], message: 'Nenhuma atração encontrada.' }))).toContain(NO_COUNTRY_FILTER_NOTICE);
+  });
+  it('NÃO aparece quando o servidor informa filtro aplicado', async () => {
+    const r = await run();
+    expect(text(outcome({ ...r, scope: SCOPE({ countryFilter: 'applied', countryReason: null, countryCode: 'BR' }) }))).not.toContain('filtro de país');
+  });
+  it('NÃO é inferido: sem escopo na resposta (ou escopo sem o campo) não há aviso', async () => {
+    const { scope, ...semEscopo } = await run();
+    expect(scope).toBeTruthy();
+    expect(text(outcome(semEscopo))).not.toContain('filtro de país');
+    expect(text(outcome({ ...semEscopo, scope: {} }))).not.toContain('filtro de país');
+    expect(text(outcome({ ...semEscopo, scope: SCOPE({ countryFilter: undefined }) }))).not.toContain('filtro de país');
+  });
+  it('não aparece em carregando, desativado, indisponível nem na lista de candidatos', () => {
+    for (const result of [{ status: 'loading' }, { status: 'disabled', message: 'x', scope: SCOPE() }, { status: 'unavailable', message: 'y', scope: SCOPE() }, { status: 'ambiguous', message: 'z', items: null, candidates: [], scope: SCOPE() }]) {
+      expect(text(outcome(result))).not.toContain('filtro de país');
+    }
+  });
+  it('não muda o resto da lista nem a atribuição', async () => {
+    const t = text(outcome(await run()));
+    expect(t).toContain('Mostrando 5 de 5 atrações');
+    expect(t).toContain('Dados © OpenStreetMap contributors');
+  });
+  it('a interface repassa id e bilhete (nunca cc) ao escolher um destino e ao pedir mais resultados', () => {
+    const d = { lat: -25.5, lon: -54.5, name: 'Foz', label: 'Foz, PR', id: 'relation/297473', ticket: 'v1.a.b', regionCode: 'BR-PR', radiusM: 25000, countryCode: 'PY' };
+    const p = attractionParams(destinationChoice(d), 'Foz', 'museum,park', 60);
+    expect(p).toEqual({ lat: -25.5, lon: -54.5, name: 'Foz', label: 'Foz, PR', id: 'relation/297473', t: 'v1.a.b', rc: 'BR-PR', r: 25000, category: 'museum,park', limit: 60 });
+    expect(JSON.stringify(p)).not.toMatch(/PY|"cc"|countryCode/);
+    expect(attractionParams({}, 'Foz', 'museum', undefined)).toEqual({ q: 'Foz', category: 'museum', limit: undefined });
+  });
+  it('nada é consultado ao renderizar', () => {
+    const calls = [];
+    const html = renderToStaticMarkup(<AttractionResults query="Foz do Iguaçu" fetcher={async (p) => { calls.push(p); return { status: 'ok', items: [] }; }} onAdd={() => {}} inPlan={() => false} />);
+    expect(html).toContain('Procurar atrações');
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('scope_changed: resposta recuperável da continuação', () => {
+  const SC = { status: 'scope_changed', message: 'O escopo desta busca mudou (por exemplo, o bilhete do destino expirou). Reinicie a busca para continuar com os mesmos critérios.', items: null, scope: { countryFilter: 'none', countryReason: 'escopo_alterado' } };
+  it('mostra a mensagem e o botão "Reiniciar busca" (sem lista, sem aviso de país, sem alerta de falha)', () => {
+    const h = outcome(SC, { onRestart: () => {} });
+    const t = text(h);
+    expect(t).toContain('Reinicie a busca para continuar com os mesmos critérios.');
+    expect(t).toContain('Reiniciar busca');
+    expect(t).not.toContain('filtro de país');
+    expect(t).not.toContain('Adicionar ao plano');
+    expect(h).not.toContain('role="alert"');
+  });
+  it('sem a ação de reinício não mostra botão (só a mensagem)', () => {
+    expect(text(outcome(SC))).not.toContain('Reiniciar busca');
+  });
+  it('o resultado do servidor (e não a interface) decide: a resposta real do orquestrador vira esta tela', async () => {
+    const svc = createAttractionSearch({ source, resolver, now: () => new Date(WHEN), ticketSecret: 'segredo-de-teste-apenas-para-unidade-0123456789' });
+    const r = await svc.search({ lat: String(CENTER.lat), lon: String(CENTER.lon), scopeFingerprint: '99999|applied|BR' });
+    expect(r.status).toBe('scope_changed');
+    expect(text(outcome(r, { onRestart: () => {} }))).toContain('Reiniciar busca');
   });
 });

@@ -38,3 +38,11 @@ services:
         sync: false
       - key: CHAT_MODEL
         value: claude-haiku-5-5
+      # Acesso ao beta fechado (docs/beta-access.md). Os valores ficam SÓ no painel do Render (sync: false), nunca aqui.
+      # Sem estas duas variáveis o servidor falha fechado: responde 503 a tudo, menos /healthz. As demais (BETA_SESSION_TTL_HOURS,
+      # BETA_LOGIN_*, BETA_TRUST_PROXY_HOPS, BETA_TRUSTED_PROXIES) são opcionais e só se cadastram no painel quando necessário.
+      # BETA_COOKIE_INSECURE (teste local em HTTP) NUNCA deve existir no Render.
+      - key: BETA_ACCESS_SECRET
+        sync: false
+      - key: BETA_ACCESS_INVITES
+        sync: false

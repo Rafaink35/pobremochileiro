@@ -7,6 +7,8 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
+import { createConfigProvider } from './src/services/access/config.js';
+import { createAccessGate, describeAccess } from './src/services/access/gate.js';
 
 const MAX_BODY_BYTES = 1_000_000;
 const TYPES = {
@@ -59,16 +61,35 @@ async function fileFor(distDir, urlPath) {
   return null;
 }
 
-export function createAppServer({ distDir = path.join(HERE, 'dist'), routes = API_ROUTES, loadHandler = (rel) => import(pathToFileURL(path.join(HERE, rel)).href).then((m) => m.default) } = {}) {
+export function createAppServer({ distDir = path.join(HERE, 'dist'), routes = API_ROUTES, loadHandler = (rel) => import(pathToFileURL(path.join(HERE, rel)).href).then((m) => m.default), access = null } = {}) {
+  // `access` = portão de acesso ao beta (src/services/access). A entrada real (abaixo) SEMPRE o passa; sem ele (testes/ferramentas) nada é barrado.
   const root = path.resolve(distDir);
+  // Com o portão ativo, nada que sai daqui pode ficar em cache compartilhado (CDN/proxy): serviria o app a quem não entrou.
+  const privatize = (headers) =>
+    access ? { ...headers, 'cache-control': String(headers['cache-control'] ?? 'no-cache').replace(/\bpublic\b/g, 'private'), vary: 'Cookie' } : headers;
   return http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
     const send = (status, body, headers = {}) => {
       res.writeHead(status, { ...SECURITY_HEADERS, ...headers });
       res.end(body);
     };
     try {
-      if (url.pathname === '/healthz') return send(200, 'ok', { 'content-type': 'text/plain' });
+      // O alvo da requisição vem do cliente e pode ser inválido (ex.: `//`, `http://`, `//[`): tem de virar 400 e NUNCA derrubar o processo.
+      // (Antes, este `new URL` ficava fora do `try`: a rejeição não tratada encerrava o Node com código 1.)
+      let url;
+      try {
+        url = new URL(req.url, 'http://localhost');
+      } catch {
+        return send(400, JSON.stringify({ error: 'requisição inválida' }), { 'content-type': 'application/json', connection: 'close' });
+      }
+      if (url.pathname === '/healthz') return send(200, 'ok', { 'content-type': 'text/plain' }); // público de propósito: a plataforma checa a saúde sem sessão
+
+      if (access) {
+        const verdict = await access.handle(req, url); // null = sessão válida, segue; senão resposta pronta (acesso, 302, 401, 429, 503…)
+        if (verdict) {
+          res.writeHead(verdict.status, { ...SECURITY_HEADERS, ...verdict.headers });
+          return res.end(req.method === 'HEAD' ? undefined : verdict.body);
+        }
+      }
 
       if (url.pathname.startsWith('/api/')) {
         const rel = routes[url.pathname];
@@ -78,7 +99,7 @@ export function createAppServer({ distDir = path.join(HERE, 'dist'), routes = AP
         const body = hasBody ? await readBody(req) : undefined;
         const request = new Request(`http://${req.headers.host ?? 'localhost'}${req.url}`, { method: req.method, headers: req.headers, body });
         const response = await handler(request);
-        res.writeHead(response.status, { ...SECURITY_HEADERS, ...Object.fromEntries(response.headers) });
+        res.writeHead(response.status, { ...SECURITY_HEADERS, ...privatize(Object.fromEntries(response.headers)) });
         if (!response.body) return res.end();
         const stream = Readable.fromWeb(response.body);
         req.on('close', () => stream.destroy()); // cliente saiu: para de gerar
@@ -97,15 +118,19 @@ export function createAppServer({ distDir = path.join(HERE, 'dist'), routes = AP
       if (!found) return send(404, 'não encontrado', { 'content-type': 'text/plain; charset=utf-8' });
       const ext = path.extname(found.file).toLowerCase();
       const immutable = found.file.includes(`${path.sep}assets${path.sep}`);
-      res.writeHead(200, {
-        ...SECURITY_HEADERS,
-        'content-type': TYPES[ext] ?? 'application/octet-stream',
-        'content-length': found.size,
-        'cache-control': immutable && !spaFallback ? 'public, max-age=31536000, immutable' : 'no-cache',
-      });
+      res.writeHead(
+        200,
+        privatize({
+          ...SECURITY_HEADERS,
+          'content-type': TYPES[ext] ?? 'application/octet-stream',
+          'content-length': found.size,
+          'cache-control': immutable && !spaFallback ? 'public, max-age=31536000, immutable' : 'no-cache',
+        }),
+      );
       if (req.method === 'HEAD') return res.end();
       return createReadStream(found.file).pipe(res);
     } catch (err) {
+      if (res.headersSent || res.writableEnded) return res.destroy(); // a resposta já começou: não dá para trocar o status; encerra a conexão sem lançar de novo
       const status = err.status ?? 500;
       // 413: o corpo não foi lido até o fim; fecha a conexão para não travar a próxima requisição no mesmo socket.
       return send(status, JSON.stringify({ error: status === 413 ? 'corpo grande demais' : 'erro interno' }), { 'content-type': 'application/json', ...(status === 413 && { connection: 'close' }) });
@@ -115,5 +140,8 @@ export function createAppServer({ distDir = path.join(HERE, 'dist'), routes = AP
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT) || 3000;
-  createAppServer().listen(port, '0.0.0.0', () => console.log(`Pobre Mochileiro em http://0.0.0.0:${port}`));
+  // Beta fechado: o portão é SEMPRE ligado na entrada real. Configuração ausente/inválida = 503 em tudo (menos /healthz).
+  const accessConfig = createConfigProvider(process.env);
+  console.log(describeAccess(accessConfig()));
+  createAppServer({ access: createAccessGate(accessConfig) }).listen(port, '0.0.0.0', () => console.log(`Pobre Mochileiro em http://0.0.0.0:${port}`));
 }

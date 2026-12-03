@@ -5,6 +5,7 @@
 import { haversineMeters, parseLatLon, validateCoordinates } from '../geo.js';
 import { createCache, createRateLimiter, HttpError, parseRetryAfter, requestSignal, withBackoff } from '../datalayer/cache.js';
 import { normText } from './unicode.js';
+import { REJECTION_MESSAGES } from '../net/governor.js';
 
 export const DEFAULT_GEOCODER_URL = 'https://nominatim.openstreetmap.org/search';
 export const MIN_RADIUS_M = 2000;
@@ -121,7 +122,7 @@ export function createDestinationResolver({
   retries = 2,
   requestTimeoutMs = 15_000, deadlineMs = 20_000, minAttemptMs = 3_000, // dentro dos 25 s da localização do destino
 } = {}) {
-  async function geocode(q, signal) {
+  async function geocode(q, signal, client) {
     const key = `${endpoint}|${lang}|${normText(q)}`;
     const hit = cache.get(key);
     if (hit) return { results: hit, fromCache: true };
@@ -139,13 +140,13 @@ export function createDestinationResolver({
         if (!Array.isArray(json)) throw new HttpError(502);
         return json;
       }, { retries, sleep, now: () => now().getTime(), deadlineAt, minAttemptMs, signal });
-    });
+    }, { client, signal });
     cache.set(key, results);
     return { results, fromCache: false };
   }
 
   return {
-    async resolve(input, { signal } = {}) {
+    async resolve(input, { signal, client } = {}) {
       const coords = parseLatLon(input);
       if (coords) {
         const c = { id: null, name: 'Coordenadas informadas', label: `${coords.lat}, ${coords.lon}`, lat: coords.lat, lon: coords.lon, radiusM: 5000 };
@@ -155,9 +156,9 @@ export function createDestinationResolver({
       if (!q) return { status: RESOLVE_STATUS.INVALID, message: 'Digite o nome de uma cidade ou região (2 a 80 caracteres).', candidates: [] };
       let out;
       try {
-        out = await geocode(q, signal);
+        out = await geocode(q, signal, client);
       } catch (err) {
-        return { status: RESOLVE_STATUS.UNAVAILABLE, message: `Não foi possível localizar o destino agora (${err?.status ? `serviço respondeu ${err.status}` : 'sem resposta'}).`, candidates: [] };
+        return { status: RESOLVE_STATUS.UNAVAILABLE, message: `Não foi possível localizar o destino agora (${err?.governor ? REJECTION_MESSAGES[err.code] ?? 'fonte ocupada' : err?.status ? `serviço respondeu ${err.status}` : 'sem resposta'}).`, candidates: [], ...(err?.governor && { retryAfterSec: err.retryAfterSec ?? null }) };
       }
       const mapped = out.results.map(toCandidate).filter(Boolean);
       // Resultados cujo nome é o digitado vêm antes dos achados só por nome alternativo; depois, por importância.

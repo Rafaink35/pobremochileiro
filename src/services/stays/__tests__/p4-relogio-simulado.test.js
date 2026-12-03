@@ -5,6 +5,11 @@ import { createOsmAdapter } from '../../datalayer/sources/osm.js';
 import { createDefaultStayService, OVERPASS_POLICY } from '../index.js';
 import { createBreaker, createStaleCache } from '../cache.js';
 import { jsonResponse, NOW, overpassBody, place } from './fixtures/index.js';
+import { resetGovernors } from '../../net/governors.js';
+
+// Sem limitador injetado o serviço usa os governadores compartilhados (contato obrigatório; estado em memória): cada teste começa limpo.
+const CONTACT_ENV = { OVERPASS_CONTACT: 'beta@exemplo.org' };
+beforeEach(() => resetGovernors());
 
 const T0 = NOW.getTime();
 const SCOPE = { kind: 'around', lat: 38.7, lon: -9.1, radiusM: 5000, tourism: ['hostel'] };
@@ -166,7 +171,7 @@ describe('P4 (5): nenhuma fonte externa é consultada depois do encerramento da 
   it('Overpass e Wikivoyage pedindo para esperar 60 s: depois que a pesquisa termina, nenhuma chamada nova acontece', async () => {
     vi.useFakeTimers({ now: T0 });
     const { calls, f } = setup({ overpass: () => withHeaders(429, 60), wikivoyage: () => withHeaders(429, 60), nominatim: () => jsonResponse([]) });
-    const svc = createDefaultStayService({}, { fetchImpl: f });
+    const svc = createDefaultStayService(CONTACT_ENV, { fetchImpl: f });
     let endedAt = null;
     const op = svc.search({ lat: 38.7, lon: -9.1, name: 'Lisboa', categories: 'hostel' }).then((r) => { endedAt = Date.now(); return r; });
     await vi.advanceTimersByTimeAsync(80_000);
@@ -183,7 +188,7 @@ describe('P4 (5): nenhuma fonte externa é consultada depois do encerramento da 
   it('o geocodificador também fica dentro do prazo e não é consultado de novo depois do fim', async () => {
     vi.useFakeTimers({ now: T0 });
     const { calls, f } = setup({ overpass: () => throttled(502), wikivoyage: () => throttled(502), nominatim: () => withHeaders(429, 120) });
-    const svc = createDefaultStayService({}, { fetchImpl: f });
+    const svc = createDefaultStayService(CONTACT_ENV, { fetchImpl: f });
     let endedAt = null;
     const op = svc.search({ query: 'Lisboa', categories: 'hostel' }).then((r) => { endedAt = Date.now(); return r; });
     await vi.advanceTimersByTimeAsync(40_000);

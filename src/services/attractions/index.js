@@ -7,6 +7,8 @@ import { createDestinationResolver } from '../stays/destination.js';
 import { OVERPASS_POLICY } from '../stays/index.js';
 import { createAttractionOsmSource, createAttractionOverpass } from './osmSource.js';
 import { createAttractionSearch, createDisabledAttractionSearch } from './search.js';
+import { governorFor } from '../net/governors.js';
+import { DEFAULT_GEOCODER_URL } from '../stays/destination.js';
 
 const PUBLIC_OVERPASS = /(^|\.)overpass-api\.de$/i;
 
@@ -25,14 +27,15 @@ export function createDefaultAttractionService(env = process.env, { fetchImpl, l
   const cfg = attractionsConfig(env);
   if (!cfg.ok) return createDisabledAttractionSearch(cfg.reason);
   const contact = env.OVERPASS_CONTACT || null;
-  const f = { ...(fetchImpl && { fetchImpl }), ...(limiter && { limiter }), ...(sleep && { sleep }), ...(now && { now }) };
+  // Mesmos governadores do Stay Finder quando o host é o mesmo (a cota é do serviço de fora, não da tela); testes injetam `limiter`.
+  const base = { ...(fetchImpl && { fetchImpl }), ...(sleep && { sleep }), ...(now && { now }) };
   const geocoder = String(env.GEOCODER_URL ?? '').trim();
   const resolver = geocoder
-    ? createDestinationResolver({ endpoint: geocoder, contact: env.GEOCODER_CONTACT || contact, ...f })
+    ? createDestinationResolver({ endpoint: geocoder, contact: env.GEOCODER_CONTACT || contact, ...base, limiter: limiter ?? governorFor('geocoder', geocoder || DEFAULT_GEOCODER_URL, env) })
     : { resolve: async () => ({ status: 'unavailable', message: 'A localização de destinos por nome não está configurada neste ambiente.', candidates: [] }) };
   const adapter = createAttractionOverpass({
     endpoint: cfg.endpoint, contact, cache: { get: () => undefined, set: () => {} }, retries: OVERPASS_POLICY.retries, baseMs: OVERPASS_POLICY.baseMs,
-    requestTimeoutMs: OVERPASS_POLICY.requestTimeoutMs, deadlineMs: OVERPASS_POLICY.deadlineMs, minAttemptMs: OVERPASS_POLICY.minAttemptMs, ...f,
+    requestTimeoutMs: OVERPASS_POLICY.requestTimeoutMs, deadlineMs: OVERPASS_POLICY.deadlineMs, minAttemptMs: OVERPASS_POLICY.minAttemptMs, ...base, limiter: limiter ?? governorFor('overpass', cfg.endpoint, env),
   });
   return createAttractionSearch({ ...(now && { now }), resolver, source: createAttractionOsmSource({ adapter, ...(now && { now }) }), timeoutMs: OVERPASS_POLICY.sourceTimeoutMs, ticketSecret: env.ATTRACTIONS_TICKET_SECRET || null, ...(searchOptions ?? {}) });
 }

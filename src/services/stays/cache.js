@@ -22,26 +22,56 @@ export function createStaleCache({ ttlMs = 24 * 3600_000, staleMs = 7 * 24 * 360
   };
 }
 
-/** Depois de `threshold` falhas seguidas a fonte fica em pausa por `cooldownMs`; um sucesso zera a contagem. */
-export function createBreaker({ threshold = 3, cooldownMs = 10 * 60_000, now = () => Date.now() } = {}) {
+/**
+ * Disjuntor por fonte, com MEIA-ABERTURA e recuperação controlada.
+ *  - `threshold` falhas seguidas da FONTE abrem o disjuntor por `cooldownMs`.
+ *  - Passado o resfriamento, UMA consulta de prova passa (meia-aberta); as demais continuam barradas enquanto ela não termina.
+ *    Sucesso fecha; falha reabre com o resfriamento DOBRADO (até `maxCooldownMs`). `Retry-After` da fonte é piso do resfriamento.
+ *  - Erro do usuário, cancelamento e rejeição local (fila cheia, orçamento) NÃO são falha da fonte: quem chama usa `cancelProbe`
+ *    em vez de `failure` (ver `isSourceFailure` em net/governor.js).
+ *  - Uma prova que nunca termina libera a vaga sozinha depois de `probeTimeoutMs`.
+ */
+export function createBreaker({ threshold = 3, cooldownMs = 10 * 60_000, maxCooldownMs = 30 * 60_000, probeTimeoutMs = 120_000, now = () => Date.now() } = {}) {
   const state = new Map();
+  const get = (id) => state.get(id) ?? { failures: 0, openUntil: 0, cooldown: cooldownMs, probing: false, probeAt: 0 };
   return {
     isOpen(id) {
       const s = state.get(id);
       if (!s?.openUntil) return false;
-      if (now() >= s.openUntil) {
-        state.set(id, { failures: 0, openUntil: 0 });
-        return false;
-      }
-      return true;
+      const t = now();
+      if (t < s.openUntil) return true;
+      if (s.probing && t - s.probeAt < probeTimeoutMs) return true; // a prova já está em andamento
+      state.set(id, { ...s, probing: true, probeAt: t });
+      return false; // este chamador é a prova
     },
     success(id) {
-      state.set(id, { failures: 0, openUntil: 0 });
+      state.set(id, { failures: 0, openUntil: 0, cooldown: cooldownMs, probing: false, probeAt: 0 });
     },
-    failure(id) {
-      const s = state.get(id) ?? { failures: 0, openUntil: 0 };
+    failure(id, { retryAfterMs = null } = {}) {
+      const s = get(id);
+      const t = now();
+      if (s.openUntil && s.probing) { // a prova falhou: reabre com o dobro do tempo
+        const cooldown = Math.min(maxCooldownMs, s.cooldown * 2);
+        state.set(id, { failures: s.failures + 1, openUntil: t + Math.max(cooldown, retryAfterMs ?? 0), cooldown, probing: false, probeAt: 0 });
+        return;
+      }
       const failures = s.failures + 1;
-      state.set(id, { failures, openUntil: failures >= threshold ? now() + cooldownMs : 0 });
+      const opens = failures >= threshold;
+      state.set(id, { failures, openUntil: opens ? t + Math.max(cooldownMs, retryAfterMs ?? 0) : 0, cooldown: cooldownMs, probing: false, probeAt: 0 });
+    },
+    /** A consulta de prova não chegou a rodar (cancelada, recusada localmente): devolve a vaga sem contar falha. */
+    cancelProbe(id) {
+      const s = state.get(id);
+      if (s?.probing) state.set(id, { ...s, probing: false, probeAt: 0 });
+    },
+    /** Milissegundos até o fim do resfriamento (0 se fechado ou meia-aberto). */
+    remainingMs(id) {
+      const s = state.get(id);
+      return s?.openUntil ? Math.max(0, s.openUntil - now()) : 0;
+    },
+    snapshot(id) {
+      const s = state.get(id);
+      return !s?.openUntil ? 'closed' : now() < s.openUntil ? 'open' : 'half-open';
     },
   };
 }

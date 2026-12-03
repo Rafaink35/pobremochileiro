@@ -135,3 +135,23 @@ node scripts/analyze-overpass-json.mjs <arquivo.json | pasta> [--center lat,lon]
 - **Os JSON reais não vão para o Git**: use as pastas `PobreMochileiro-Validacao/` ou `validacao-local/`, ou nomes `*.overpass.json` / `overpass-*.json` (todos no `.gitignore`); um teste falha se um JSON versionado parecer resposta do Overpass.
 - **Arquivos do Windows PowerShell 5.1** (`Set-Content -Encoding UTF8`) vêm com BOM UTF-8: o analisador o ignora **só na leitura**, avisa na saída e não altera o arquivo. UTF-16 não é lido e gera erro explícito; JSON quebrado ou sem `elements` também são erro, nunca adaptados em silêncio.
 - Requer Node.js 20 ou superior. No Windows sem Node, o roteiro PowerShell de análise (contagens brutas) continua sendo a alternativa.
+
+## Governador de rede, limite por convite e Overpass (Missão 3F)
+Todas as consultas externas (Overpass, Nominatim, Wikivoyage e as ferramentas `search_campings`/`search_lodging` do chat e do roteiro) passam por **um governador por host** (`src/services/net/governor.js`, registro em `governors.js`).
+
+**Valores abaixo são padrões conservadores do PROJETO, configuráveis; não são limites oficiais dos serviços públicos** (consulte a política de cada serviço antes de aumentar).
+
+| Regra | Padrão | Configuração |
+|---|---|---|
+| Consultas simultâneas por host | 1 (serial, intervalo mínimo entre inícios: Overpass 5 s, Nominatim 1,1 s, Wikivoyage 1 s) | no código |
+| Fila máxima | 3 (a 4ª é recusada na hora, HTTP 429) | no código |
+| Por convite | 1 consulta (rodando ou na fila) | no código |
+| Espera máxima na fila | 20 s (Overpass) | no código |
+| Orçamento diário (UTC, por instância) | Overpass 50, geocodificador 300, Wikivoyage 300; 0 desliga | `OVERPASS_DAILY_BUDGET`, `GEOCODER_DAILY_BUDGET`, `WIKIVOYAGE_DAILY_BUDGET` |
+| Contato no User-Agent | obrigatório; sem ele nada sai | `OVERPASS_CONTACT` (geocodificador: `GEOCODER_CONTACT`) |
+| Disjuntor | abre após 3 falhas **da fonte** (5xx, 408, 429, rede, tempo); 4xx do usuário, cancelamento e recusas locais não contam; meia-abertura com UMA prova; prova que falha dobra o resfriamento (máx. 30 min); `Retry-After` vira piso | no código |
+| Cancelamento | cliente desconectou: consulta na fila sai (devolve orçamento) e a em andamento é abortada | automático |
+
+Limite de requisições às rotas `/api/stays` e `/api/attractions` (`src/services/access/routeLimiter.js`): primário **por convite** autenticado (20/min, como antes); secundário por origem **só quando há proxy confiável** (`BETA_TRUST_PROXY_HOPS` + `BETA_TRUSTED_PROXIES`); global por rota (stays 120/min, attractions 60/min). Sem identificação confiável, todos caem num balde único (`_sem_origem`). O primeiro valor de `X-Forwarded-For` nunca é usado: `server.mjs` remove os cabeçalhos de IP do cliente antes de chamar os handlers.
+
+**Limitações:** o estado é em memória de cada instância (reinício no Render Free zera contadores e orçamento); o orçamento conta consultas lógicas (uma nova tentativa conta como 1); outras chamadas externas do chat (câmbio, Travelpayouts, Supabase, LLMs) não passam por este governador.

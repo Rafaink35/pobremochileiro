@@ -28,9 +28,26 @@ O app (telas) **ainda não lê** essas tabelas: isso é uma fase seguinte.
 ## Como validar (você)
 
 1. Supabase > SQL Editor: rodar `supabase/national-layer.sql` (idempotente).
-2. GitHub > Settings > Secrets and variables > Actions: criar os segredos `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` (a chave de serviço fica **só** aqui) e, opcionalmente, a variável `OVERPASS_CONTACT` (e-mail de contato para o servidor público).
-3. Actions > "Sincronizar dados nacionais" > Run workflow com `uf = SC` e `dry_run = true`: confere a conexão com a Overpass sem gravar. Depois com `dry_run = false`.
+2. GitHub > Settings > Secrets and variables > Actions: criar os segredos `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` (a chave de serviço fica **só** aqui) e a variável `OVERPASS_CONTACT` (**obrigatória**: e-mail ou URL de contato do projeto, enviada ao Overpass).
+3. Actions > "Sincronizar dados nacionais" > Run workflow com `uf = SC` e `dry_run = true`: confere a conexão com a Overpass sem gravar (e sem receber nenhum segredo). Para gravar é preciso **as duas coisas**: `dry_run = false` no disparo **e** a variável `SYNC_WRITE_ENABLED = true`; sem a variável o disparo falha, sem executar nada.
 4. Conferir em `source_sync_runs` e `source_state` o resultado e a saúde.
+
+### Travas do workflow (Missão 3F)
+
+| Variável do repositório | Efeito |
+|---|---|
+| (nenhuma) | Padrão seguro: o agendamento **não inicia**; o disparo manual roda sempre em **teste** (`--dry-run`). |
+| `SYNC_SCHEDULE_ENABLED=true` | Libera o agendamento (segundas, 05:17 UTC). Ele roda em **teste**, salvo se `SYNC_WRITE_ENABLED` também for `true`. |
+| `SYNC_WRITE_ENABLED=true` | Único jeito de **gravar** (agendado ou manual com `dry_run=false`). |
+
+- Só o texto exato `true` habilita (`TRUE`, `1`, `yes` não valem).
+- As entradas (`uf`, `dry_run`) chegam por variáveis de ambiente e são validadas por `scripts/sync-plan.mjs` (27 UFs conhecidas; qualquer outro texto é recusado sem ser repetido). Nenhum `${{ }}` aparece dentro de `run:`.
+- O passo de teste **não recebe segredos**; o de gravação é o único com `SUPABASE_*` e falha cedo se faltar algum (sem imprimir valores).
+- `concurrency` (grupo `sync-national-data`, sem cancelar o que está rodando) impede duas execuções ao mesmo tempo.
+- `actions/checkout` e `actions/setup-node` estão fixadas por SHA completo da tag `v4.4.0`. Para atualizar, troque o SHA **e** o comentário, conferindo o commit da tag.
+- **Estado no GitHub:** editar este arquivo **não** muda se o workflow está habilitado ou desabilitado; isso é uma configuração do repositório (Actions). O agendamento e o `workflow_dispatch` usam o arquivo da **branch padrão** do repositório.
+- Testes: `src/services/datalayer/sync/__tests__/sync-workflow.test.js` (sem rede e sem executar o workflow).
+
 
 ## Limites e riscos conhecidos
 

@@ -135,7 +135,7 @@ export function createOsmAdapter({
   minAttemptMs = 0, // tempo mínimo útil de uma nova tentativa: sem ele no prazo restante, não repete
   buildQueryFn = buildQuery, // consulta Overpass de outro domínio (ex.: atrações) reaproveitando todo o transporte; o padrão é a hospedagem
 } = {}) {
-  async function fetchRaw(scope, { signal } = {}) {
+  async function fetchRaw(scope, { signal, client } = {}) {
     const query = buildQueryFn(scope);
     const key = `${endpoint}|${query}`;
     const hit = cache.get(key);
@@ -164,7 +164,7 @@ export function createOsmAdapter({
         },
         { retries, baseMs, maxMs, sleep, now: () => now().getTime(), deadlineAt, minAttemptMs, signal },
       );
-    });
+    }, { client, signal }); // governador (net/governor.js): fila, orçamento e quota por convite; o limitador simples ignora o 2º argumento
     cache.set(key, elements);
     return { elements, fromCache: false };
   }

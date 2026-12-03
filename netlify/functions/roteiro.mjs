@@ -45,7 +45,7 @@ export function createRoteiroHandler({
   makeClient = () => new Anthropic({ apiKey: env.ANTHROPIC_API_KEY }),
   now = () => new Date(),
 } = {}) {
-  return async function handler(request) {
+  return async function handler(request, { client: gateClient = null, signal = null } = {}) {
     if (request.method !== 'POST') return json(405, { error: 'use POST' });
     if (!env.ANTHROPIC_API_KEY) return json(503, { error: 'assistente ainda não configurado' });
 
@@ -73,7 +73,8 @@ export function createRoteiroHandler({
 
     const limit = Number(env.ROTEIRO_DAILY_LIMIT) || 5;
     if (!limiter.take(userId, now().toISOString().slice(0, 10), limit)) return json(429, { error: `limite de ${limit} roteiros por dia atingido` });
-    const toolbox = createToolbox({ env, fetchImpl, now });
+    const toolClient = gateClient?.invite || gateClient?.origin ? gateClient : { origin: `u:${userId}` };
+    const toolbox = createToolbox({ env, fetchImpl, now, client: toolClient, signal: signal ?? request.signal });
     const client = makeClient();
     const messages = [{ role: 'user', content: buildPrompt(clean) }];
     const usage = { input: 0, output: 0 };

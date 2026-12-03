@@ -46,8 +46,8 @@ export function createAttractionOsmSource({ adapter, now = () => new Date() } = 
     id: ATTRACTION_OSM_SOURCE.id,
     describe: () => ({ ...ATTRACTION_OSM_SOURCE }),
     supports: (categories) => (categories.some((c) => ATTRACTION_CATEGORIES.includes(c)) ? { ok: true } : { ok: false, reason: 'categorias sem marcação no OpenStreetMap' }),
-    async search({ destination, categories, signal, countryCode = null }) {
-      const { elements } = await adapter.fetch({ kind: 'around', lat: destination.lat, lon: destination.lon, radiusM: destination.radiusM, categories, ...(countryCode && { countryCode }) }, { signal });
+    async search({ destination, categories, signal, countryCode = null, client = null }) {
+      const { elements } = await adapter.fetch({ kind: 'around', lat: destination.lat, lon: destination.lon, radiusM: destination.radiusM, categories, ...(countryCode && { countryCode }) }, { signal, client });
       // Filtro de país pedido e a área NÃO veio: falha da fonte (nunca "nenhuma atração" e nunca uma busca sem filtro às escondidas).
       if (countryCode && !(Array.isArray(elements) && elements.some((e) => e?.type === 'area'))) {
         throw Object.assign(new Error('a área do país não foi resolvida pela fonte'), { code: 'country_area_unavailable' });

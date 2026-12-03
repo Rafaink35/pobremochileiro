@@ -9,7 +9,7 @@
 // Todo o resto é privado: sem sessão válida → 302 para /acesso (páginas) ou 401 JSON (assets e APIs). Nunca HTML com status 2xx.
 import { randomBytes } from 'node:crypto';
 import { dummyVerify, inviteFingerprint, parseCredential, pickDummyKdf, safeEqual, verifyCredential } from './invites.js';
-import { clientAddress, createLoginLimiter, createVerifyQueue } from './limiter.js';
+import { clientAddress, createLoginLimiter, createVerifyQueue, normalizeOrigin } from './limiter.js';
 import { insidePage, loginPage, unavailablePage } from './page.js';
 import { buildClearCookie, buildSessionCookie, cookieName, createRevocationList, createSessionCodec, readCookie } from './session.js';
 
@@ -251,6 +251,21 @@ export function createAccessGate(provider, { now = Date.now, log, random = rando
   }
 
   return {
+    /**
+     * Identidade da requisição para limites e cotas das rotas /api (Missão 3F). Calculada AQUI, no servidor:
+     *   invite         id do convite autenticado (cookie assinado, revalidado agora) ou null;
+     *   origin         endereço do cliente por `clientAddress` (socket; X-Forwarded-For só com proxy confiável configurado), IPv6 em /64;
+     *   originReliable true só quando há proxy confiável configurado (sem isso a origem pode ser o proxy da hospedagem).
+     * Nada vem de cabeçalho que o cliente possa escolher.
+     */
+    identify(req) {
+      const state = provider();
+      const trust = state.ok ? state.config.trust : null;
+      const origin = normalizeOrigin(clientAddress(req, trust));
+      const session = state.ok ? authenticate(req, state.config) : null;
+      return { invite: session?.id ?? null, origin, originReliable: Boolean(trust) };
+    },
+
     /** Devolve null quando a requisição pode seguir para o app; senão a resposta pronta { status, headers, body }. */
     async handle(req, url) {
       const state = provider();

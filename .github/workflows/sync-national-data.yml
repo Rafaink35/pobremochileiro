@@ -1,11 +1,18 @@
 # Sincronização da camada nacional de dados. Roda fora do app, na infraestrutura do GitHub.
-# Segredos necessários (Settings > Secrets and variables > Actions): SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY.
-# A chave de serviço fica SÓ aqui: nunca no código, no navegador, no Render nem no chat.
+#
+# SEGURANÇA (fail-closed):
+#   * O padrão é TESTE (--dry-run, sem gravar e sem receber nenhum segredo).
+#   * O agendamento só roda se a variável do repositório SYNC_SCHEDULE_ENABLED for exatamente "true".
+#   * GRAVAR só é possível com a variável SYNC_WRITE_ENABLED = "true" (e, no disparo manual, dry_run = false).
+#   * Entradas chegam por variáveis de ambiente e são validadas por scripts/sync-plan.mjs; nenhum `${{ }}` aparece dentro de `run:`.
+#   * Actions fixadas por SHA completo; uma execução por vez; permissões mínimas.
+# Segredos para gravar (Settings > Secrets and variables > Actions): SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY. Variável: OVERPASS_CONTACT
+# (obrigatória: identifica o projeto no Overpass). A chave de serviço nunca é impressa e só chega ao passo de gravação.
 name: Sincronizar dados nacionais
 
 on:
   schedule:
-    - cron: '17 5 * * 1' # segundas, 05:17 UTC
+    - cron: '17 5 * * 1' # segundas, 05:17 UTC (inerte sem SYNC_SCHEDULE_ENABLED=true)
   workflow_dispatch:
     inputs:
       uf:
@@ -13,33 +20,70 @@ on:
         required: false
         default: ''
       dry_run:
-        description: 'Só testar, sem gravar'
+        description: 'Só testar, sem gravar (gravar exige também SYNC_WRITE_ENABLED=true)'
         type: boolean
         default: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: sync-national-data
+  cancel-in-progress: false # nunca interrompe uma gravação em andamento; a próxima espera
+
 jobs:
   osm:
+    # Camada 1: o agendamento nem inicia o job sem a variável. (A camada 2 é o planejador, que repete a checagem.)
+    if: github.event_name != 'schedule' || vars.SYNC_SCHEDULE_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - name: Sincronizar OpenStreetMap
+      - run: npm ci --ignore-scripts
+
+      - name: Planejar (decide se roda, se grava e o escopo)
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_UF: ${{ inputs.uf }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          SYNC_SCHEDULE_ENABLED: ${{ vars.SYNC_SCHEDULE_ENABLED }}
+          SYNC_WRITE_ENABLED: ${{ vars.SYNC_WRITE_ENABLED }}
+        run: node scripts/sync-plan.mjs >> "$GITHUB_OUTPUT"
+
+      - name: Sincronizar OpenStreetMap (teste, sem gravar e sem segredos)
+        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.dry_run == 'true'
+        env:
+          OVERPASS_CONTACT: ${{ vars.OVERPASS_CONTACT }}
+          PLAN_UF: ${{ steps.plan.outputs.uf }}
+          PLAN_REGION: ${{ steps.plan.outputs.region }}
+        run: |
+          set -euo pipefail
+          : "${OVERPASS_CONTACT:?variável OVERPASS_CONTACT ausente}"
+          args=(osm)
+          if [ -n "$PLAN_UF" ]; then args+=(--uf "$PLAN_UF"); else args+=(--region "$PLAN_REGION"); fi
+          args+=(--dry-run)
+          node scripts/sync.mjs "${args[@]}"
+
+      - name: Sincronizar OpenStreetMap (GRAVA no Supabase)
+        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.dry_run == 'false'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           OVERPASS_CONTACT: ${{ vars.OVERPASS_CONTACT }}
+          PLAN_UF: ${{ steps.plan.outputs.uf }}
+          PLAN_REGION: ${{ steps.plan.outputs.region }}
         run: |
-          UF="${{ inputs.uf }}"
-          DRY="${{ inputs.dry_run }}"
-          ARGS=""
-          if [ -n "$UF" ]; then ARGS="--uf $UF"; else ARGS="--region Sul"; fi
-          if [ "$DRY" = "true" ]; then ARGS="$ARGS --dry-run"; fi
-          node scripts/sync.mjs osm $ARGS
+          set -euo pipefail
+          : "${OVERPASS_CONTACT:?variável OVERPASS_CONTACT ausente}"
+          : "${SUPABASE_URL:?segredo SUPABASE_URL ausente}"
+          : "${SUPABASE_SERVICE_ROLE_KEY:?segredo SUPABASE_SERVICE_ROLE_KEY ausente}"
+          args=(osm)
+          if [ -n "$PLAN_UF" ]; then args+=(--uf "$PLAN_UF"); else args+=(--region "$PLAN_REGION"); fi
+          node scripts/sync.mjs "${args[@]}"

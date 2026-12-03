@@ -73,7 +73,7 @@ export function createChatHandler({
   makeClient = () => new Anthropic({ apiKey: env.ANTHROPIC_API_KEY }),
   now = () => new Date(),
 } = {}) {
-  return async function handler(request) {
+  return async function handler(request, { client = null, signal = null } = {}) {
     if (request.method !== 'POST') return json(405, { error: 'use POST' });
     const provider = pickProvider(env);
     if (!provider) return json(503, { error: 'assistente ainda não configurado' });
@@ -94,7 +94,9 @@ export function createChatHandler({
     const plan = sanitizePlan(body.plan);
     const userNumbers = history.filter((m) => m.role === 'user').flatMap((m) => extractUserNumbers(m.content));
     const planNumber = Number(String(plan?.budget ?? '').replace(/\./g, '').replace(',', '.'));
-    const toolbox = createToolbox({ env, fetchImpl, now, plan, extraAllowed: [...userNumbers, ...(Number.isFinite(planNumber) ? [planNumber] : [])] });
+    // Quota do Overpass por convite (client vem do servidor); sem ele, por usuário. `signal` = cliente desconectou.
+    const toolClient = client?.invite || client?.origin ? client : { origin: `u:${userId}` };
+    const toolbox = createToolbox({ env, fetchImpl, now, plan, client: toolClient, signal: signal ?? request.signal, extraAllowed: [...userNumbers, ...(Number.isFinite(planNumber) ? [planNumber] : [])] });
     const model = provider === 'gemini' ? env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL : env.CHAT_MODEL || DEFAULT_MODEL;
     const encoder = new TextEncoder();
 

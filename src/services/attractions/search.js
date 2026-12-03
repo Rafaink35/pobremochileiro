@@ -8,6 +8,7 @@ import { parseCategories } from './model.js';
 import { groupAttractions, toItem } from './dedupe.js';
 import { DESTINATION_RADIUS, FALLBACK_MAX_RADIUS_M, fallbackRadiusByCoords, fallbackRadiusByName, isOsmId, radiusFor } from './geography.js';
 import { hasUsableSecret, issueTicket, verifyTicket } from './destinationTicket.js';
+import { isSourceFailure, REJECTION_MESSAGES } from '../net/governor.js';
 
 export const INITIAL_LIMIT = 30;
 export const PAGE_SIZE = 30;
@@ -21,7 +22,7 @@ const withTimeout = (promise, ms) => {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 };
 const BUSY = new Set([429, 502, 503, 504]);
-const friendly = (err) => (err?.code === 'country_area_unavailable' ? 'área do país não confirmada pela fonte' : err?.timeout || err?.name === 'TimeoutError' || err?.name === 'AbortError' ? 'tempo esgotado' : BUSY.has(err?.status) ? 'fonte ocupada ou indisponível' : 'fonte indisponível');
+const friendly = (err) => (err?.governor ? (REJECTION_MESSAGES[err.code] ?? 'fonte ocupada') : err?.code === 'country_area_unavailable' ? 'área do país não confirmada pela fonte' : err?.timeout || err?.name === 'TimeoutError' || err?.name === 'AbortError' ? 'tempo esgotado' : BUSY.has(err?.status) ? 'fonte ocupada ou indisponível' : 'fonte indisponível');
 const limitOf = (v) => { const n = Number(v); return Number.isInteger(n) && n >= 1 ? Math.min(n, MAX_LIMIT) : INITIAL_LIMIT; };
 
 /** Serviço desativado (padrão): responde `disabled` e não faz NENHUMA chamada externa (nem geocodificação). */
@@ -52,7 +53,7 @@ export function createAttractionSearch({ resolver, source, cache = createStaleCa
     : null);
   const withTicket = (d) => { const t = ticketFor(d); return t ? { ...d, ticket: t } : d; };
 
-  async function runSource(destination, categories, { countryCode = null, idKey = null } = {}) {
+  async function runSource(destination, categories, { countryCode = null, idKey = null, client = null, signal: requestSignal = null } = {}) {
     const meta = source.describe();
     const base = { id: meta.id, name: meta.name, license: meta.license, licenseUrl: meta.licenseUrl ?? null, attribution: meta.attribution, url: meta.url ?? null };
     // Isola por destino (identificador validado ou coordenadas), raio efetivo, modo do filtro de país e categorias.
@@ -63,9 +64,11 @@ export function createAttractionSearch({ resolver, source, cache = createStaleCa
     const fromHit = (status, extra = {}) => ({ ...base, status, records: hit.value.records, rejected: hit.value.rejected, collectedAt: hit.value.collectedAt, countryConfirmed: hit.value.countryConfirmed === true, fromCache: true, ...extra });
     if (hit?.fresh) return fromHit('ok');
     if (breaker.isOpen(breakerId)) return hit ? fromHit('stale') : { ...base, status: 'failed', error: 'fonte em pausa após falhas seguidas', records: [] };
+    if (requestSignal?.aborted) { breaker.cancelProbe?.(breakerId); return { ...base, status: 'failed', error: 'consulta cancelada', records: [] }; }
     const ctrl = new AbortController();
     try {
-      const out = await withTimeout(source.search({ destination, categories, signal: ctrl.signal, countryCode }), timeoutMs);
+      const opSignal = requestSignal ? AbortSignal.any([ctrl.signal, requestSignal]) : ctrl.signal; // cliente desconectou = cancela a fonte
+      const out = await withTimeout(source.search({ destination, categories, signal: opSignal, countryCode, client }), timeoutMs);
       if (!Array.isArray(out?.records)) throw Object.assign(new Error('resposta inválida'), { status: 502 });
       // Filtro pedido e a fonte não confirmou a área: é falha (nunca resultado sem filtro às escondidas, nem "nenhuma atração").
       if (countryCode && out.countryConfirmed !== true) throw Object.assign(new Error('a fonte não confirmou a área do país'), { code: 'country_area_unavailable' });
@@ -73,7 +76,9 @@ export function createAttractionSearch({ resolver, source, cache = createStaleCa
       breaker.success(breakerId);
       return { ...base, status: 'ok', records: out.records, rejected: out.rejected, collectedAt: out.collectedAt, countryConfirmed: out.countryConfirmed === true, fromCache: false };
     } catch (err) {
-      breaker.failure(breakerId);
+      // Só falha DA FONTE conta para o disjuntor: recusa local (fila, orçamento, convite ocupado), cancelamento e erro 4xx não contam.
+      if (isSourceFailure(err) && !requestSignal?.aborted) breaker.failure(breakerId, { retryAfterMs: err?.retryAfterMs ?? null });
+      else breaker.cancelProbe?.(breakerId);
       return hit ? fromHit('stale', { error: friendly(err) }) : { ...base, status: 'failed', error: friendly(err), records: [] };
     } finally {
       ctrl.abort();
@@ -82,7 +87,7 @@ export function createAttractionSearch({ resolver, source, cache = createStaleCa
 
   return {
     enabled: true,
-    async search({ query, lat, lon, name, label, regionCode, radiusM, id, ticket, scopeFingerprint, categories: rawCategories, limit: rawLimit } = {}) {
+    async search({ query, lat, lon, name, label, regionCode, radiusM, id, ticket, scopeFingerprint, categories: rawCategories, limit: rawLimit, client = null, signal = null } = {}) {
       // O parâmetro `countryCode` (cc) do cliente NUNCA é lido: o país só vem do resolvedor (por nome, com segredo) ou de um bilhete assinado.
       const categories = parseCategories(rawCategories);
       if (!categories) return { status: 'invalid', message: 'Categoria inválida.', items: null };
@@ -104,7 +109,7 @@ export function createAttractionSearch({ resolver, source, cache = createStaleCa
         const geoCtrl = new AbortController();
         let res;
         try {
-          res = await withTimeout(resolver.resolve(query, { signal: geoCtrl.signal }), resolveTimeoutMs);
+          res = await withTimeout(resolver.resolve(query, { signal: signal ? AbortSignal.any([geoCtrl.signal, signal]) : geoCtrl.signal, client }), resolveTimeoutMs);
         } catch {
           res = { status: RESOLVE_STATUS.UNAVAILABLE, message: 'Não foi possível localizar o destino agora (tempo esgotado).', candidates: [] };
         } finally {
@@ -145,7 +150,7 @@ export function createAttractionSearch({ resolver, source, cache = createStaleCa
         return { status: 'scope_changed', message: SCOPE_CHANGED, items: null, destination, categories, collectedAt: now().toISOString(), scope: { ...scope, countryReason: 'escopo_alterado' } };
       }
 
-      const result = await runSource(destination, categories, { countryCode: filterRequested ? identity.countryCode : null, idKey: identity.trusted && identity.id ? `id:${identity.id}` : null });
+      const result = await runSource(destination, categories, { countryCode: filterRequested ? identity.countryCode : null, idKey: identity.trusted && identity.id ? `id:${identity.id}` : null, client, signal });
       const confirmed = filterRequested && result.status !== 'failed' && result.countryConfirmed === true;
       scope.countryFilter = confirmed ? 'applied' : 'none';
       scope.countryReason = confirmed ? null : filterRequested ? 'filtro_nao_confirmado' : !identity.trusted ? identity.reason : !countryValidated ? 'sem_pais' : 'filtro_nao_ativado';

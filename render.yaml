@@ -12,6 +12,9 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 22
+      # Contato (e-mail ou URL) no User-Agent das consultas externas. OBRIGATÓRIO: sem ele o governador de rede recusa as consultas.
+      - key: OVERPASS_CONTACT
+        sync: false
       # Lidas na CONSTRUÇÃO do site (públicas por natureza):
       - key: VITE_SUPABASE_URL
         sync: false

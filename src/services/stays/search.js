@@ -8,6 +8,7 @@ import { rankStays } from './rank.js';
 import { hasName, normalizeLimit, selectForDisplay } from './display.js';
 import { countUnnamedInstances, countUnnamedRecords, RULE_SET_VERSION, structureGroupReasons } from './contract.js';
 import { haversineMeters, validateCoordinates } from '../geo.js';
+import { isSourceFailure, REJECTION_MESSAGES } from '../net/governor.js';
 
 const withTimeout = (promise, ms) => {
   let timer;
@@ -15,7 +16,7 @@ const withTimeout = (promise, ms) => {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 };
 const BUSY_STATUS = new Set([429, 502, 503, 504]);
-const friendly = (err, name = 'A fonte') => (err?.timeout || err?.name === 'TimeoutError' || err?.name === 'AbortError' ? 'tempo esgotado' : BUSY_STATUS.has(err?.status) ? `${name} ocupado ou indisponível (HTTP ${err.status})` : err?.status ? `a fonte respondeu ${err.status}` : `sem resposta da fonte${err?.cause?.code ? ` (${err.cause.code})` : err?.code ? ` (${err.code})` : ''}`);
+const friendly = (err, name = 'A fonte') => (err?.governor ? (REJECTION_MESSAGES[err.code] ?? 'fonte ocupada') : err?.timeout || err?.name === 'TimeoutError' || err?.name === 'AbortError' ? 'tempo esgotado' : BUSY_STATUS.has(err?.status) ? `${name} ocupado ou indisponível (HTTP ${err.status})` : err?.status ? `a fonte respondeu ${err.status}` : `sem resposta da fonte${err?.cause?.code ? ` (${err.cause.code})` : err?.code ? ` (${err.code})` : ''}`);
 const GEOCODER_SOURCE = Object.freeze({ id: 'nominatim', name: 'Nominatim (OpenStreetMap)', license: 'ODbL 1.0', attribution: '© OpenStreetMap contributors', url: 'https://operations.osmfoundation.org/policies/nominatim/' });
 
 const CATEGORY_NOTE = {
@@ -58,7 +59,7 @@ export function assembleResults({ records, categories, center, limit, now = new 
  * então o tempo total da pesquisa (depois de localizar o destino) é o maior desses limites.
  */
 export function createStaySearch({ resolver, sources, cache = createStaleCache(), breaker = createBreaker(), now = () => new Date(), timeoutMs = 25_000, sourceTimeoutMs = {}, resolveTimeoutMs = 25_000, additiveFields = true }) {
-  async function runSource(source, { destination, categories }) {
+  async function runSource(source, { destination, categories, client, signal: requestSignal }) {
     const meta = source.describe();
     const base = { id: meta.id, name: meta.name, license: meta.license, licenseUrl: meta.licenseUrl ?? null, attribution: meta.attribution, url: meta.url ?? null };
     const sup = source.supports(categories, destination);
@@ -68,16 +69,20 @@ export function createStaySearch({ resolver, sources, cache = createStaleCache()
     const fromHit = (status) => ({ ...base, status, records: hit.value.records, note: hit.value.note ?? null, collectedAt: hit.value.collectedAt, fromCache: true, cachedAt: new Date(hit.at).toISOString() });
     if (hit?.fresh) return fromHit('ok');
     if (breaker.isOpen(meta.id)) return hit ? fromHit('stale') : { ...base, status: 'failed', error: 'fonte em pausa após falhas seguidas', records: [] };
+    if (requestSignal?.aborted) { breaker.cancelProbe?.(meta.id); return { ...base, status: 'failed', error: 'consulta cancelada', records: [] }; }
     // Cada fonte tem um sinal de cancelamento: ao terminar, estourar o tempo ou falhar, ele é acionado e a fonte não faz mais
     // nenhuma consulta (nem nova tentativa, nem chamada que estava na fila do limitador de taxa).
     const ctrl = new AbortController();
     try {
-      const out = await withTimeout(source.search({ destination, categories, signal: ctrl.signal }), sourceTimeoutMs[meta.id] ?? timeoutMs);
+      const opSignal = requestSignal ? AbortSignal.any([ctrl.signal, requestSignal]) : ctrl.signal; // cliente desconectou = cancela a fonte
+      const out = await withTimeout(source.search({ destination, categories, signal: opSignal, client }), sourceTimeoutMs[meta.id] ?? timeoutMs);
       cache.set(key, out);
       breaker.success(meta.id);
       return { ...base, status: 'ok', records: out.records, note: out.note ?? null, collectedAt: out.collectedAt, fromCache: false, rejected: out.rejected ?? 0 };
     } catch (err) {
-      breaker.failure(meta.id);
+      // Só falha DA FONTE conta para o disjuntor: recusa local (fila, orçamento, convite ocupado), cancelamento e erro 4xx não contam.
+      if (isSourceFailure(err) && !requestSignal?.aborted) breaker.failure(meta.id, { retryAfterMs: err?.retryAfterMs ?? null });
+      else breaker.cancelProbe?.(meta.id);
       return hit ? { ...fromHit('stale'), error: friendly(err, meta.name) } : { ...base, status: 'failed', error: friendly(err, meta.name), records: [] };
     } finally {
       ctrl.abort(); // operação desta fonte encerrada
@@ -85,7 +90,7 @@ export function createStaySearch({ resolver, sources, cache = createStaleCache()
   }
 
   return {
-    async search({ query, lat, lon, label, name, nameEn, countryCode, regionCode, radiusM, categories: rawCategories, limit: rawLimit } = {}) {
+    async search({ query, lat, lon, label, name, nameEn, countryCode, regionCode, radiusM, categories: rawCategories, limit: rawLimit, client = null, signal = null } = {}) {
       const categories = parseCategories(rawCategories);
       if (!categories) return { status: 'invalid', message: 'Categoria inválida.', groups: null };
       let destination;
@@ -98,7 +103,7 @@ export function createStaySearch({ resolver, sources, cache = createStaleCache()
         const geoCtrl = new AbortController();
         let res;
         try {
-          res = await withTimeout(resolver.resolve(query, { signal: geoCtrl.signal }), resolveTimeoutMs);
+          res = await withTimeout(resolver.resolve(query, { signal: signal ? AbortSignal.any([geoCtrl.signal, signal]) : geoCtrl.signal, client }), resolveTimeoutMs);
         } catch {
           res = { status: RESOLVE_STATUS.UNAVAILABLE, message: 'Não foi possível localizar o destino agora (tempo esgotado).', candidates: [] };
         } finally {
@@ -108,7 +113,7 @@ export function createStaySearch({ resolver, sources, cache = createStaleCache()
         destination = res.destination;
       }
 
-      const results = await Promise.all(sources.map((s) => runSource(s, { destination, categories })));
+      const results = await Promise.all(sources.map((s) => runSource(s, { destination, categories, client, signal })));
       const attempted = results.filter((r) => !['skipped', 'not_configured'].includes(r.status));
       const usable = results.filter((r) => r.status === 'ok' || r.status === 'stale');
       const categoryNotes = categories.filter((c) => COMMUNITY_ONLY_CATEGORIES.includes(c)).map((c) => CATEGORY_NOTE[c]);

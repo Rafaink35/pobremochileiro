@@ -9,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { createConfigProvider } from './src/services/access/config.js';
 import { createAccessGate, describeAccess } from './src/services/access/gate.js';
+import { normalizeOrigin } from './src/services/access/limiter.js';
+import { validateContact } from './src/services/net/contact.js';
 
 const MAX_BODY_BYTES = 1_000_000;
 const TYPES = {
@@ -16,6 +18,9 @@ const TYPES = {
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp',
   '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
 };
+// Cabeçalhos que dizem "quem é o cliente" mas que o PRÓPRIO cliente pode escrever. Saem antes do handler: a identidade das rotas /api vem
+// de `access.identify(req)` (convite autenticado + endereço pelo `clientAddress` do BK-03), nunca daqui.
+const CLIENT_IP_HEADERS = ['x-forwarded-for', 'x-real-ip', 'forwarded', 'true-client-ip', 'cf-connecting-ip', 'x-client-ip', 'x-cluster-client-ip'];
 const SECURITY_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin' };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -97,8 +102,13 @@ export function createAppServer({ distDir = path.join(HERE, 'dist'), routes = AP
         const handler = await loadHandler(rel);
         const hasBody = !['GET', 'HEAD'].includes(req.method);
         const body = hasBody ? await readBody(req) : undefined;
-        const request = new Request(`http://${req.headers.host ?? 'localhost'}${req.url}`, { method: req.method, headers: req.headers, body });
-        const response = await handler(request);
+        const client = access?.identify ? access.identify(req) : { invite: null, origin: normalizeOrigin(req.socket?.remoteAddress), originReliable: false };
+        const headers = { ...req.headers };
+        for (const h of CLIENT_IP_HEADERS) delete headers[h];
+        const aborter = new AbortController(); // o cliente desconectou antes do fim da resposta: cancela as consultas externas em curso
+        res.on('close', () => { if (!res.writableFinished) aborter.abort(); });
+        const request = new Request(`http://${req.headers.host ?? 'localhost'}${req.url}`, { method: req.method, headers, body, signal: aborter.signal });
+        const response = await handler(request, { client, signal: aborter.signal });
         res.writeHead(response.status, { ...SECURITY_HEADERS, ...privatize(Object.fromEntries(response.headers)) });
         if (!response.body) return res.end();
         const stream = Readable.fromWeb(response.body);
@@ -143,5 +153,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   // Beta fechado: o portão é SEMPRE ligado na entrada real. Configuração ausente/inválida = 503 em tudo (menos /healthz).
   const accessConfig = createConfigProvider(process.env);
   console.log(describeAccess(accessConfig()));
+  if (!validateContact(process.env.OVERPASS_CONTACT)) console.warn('ATENÇÃO: OVERPASS_CONTACT ausente ou inválido (e-mail ou URL de contato): as consultas ao Overpass, Nominatim e Wikivoyage ficam DESATIVADAS até configurar. Veja docs/stay-finder.md.');
   createAppServer({ access: createAccessGate(accessConfig) }).listen(port, '0.0.0.0', () => console.log(`Pobre Mochileiro em http://0.0.0.0:${port}`));
 }

@@ -37,16 +37,17 @@ describe('endpoint /api/stays', () => {
     expect(res.status).toBe(500);
     expect(await res.text()).not.toMatch(/segredo|SUPABASE|abc/);
   });
-  it('limite por IP: 20 consultas por minuto, depois 429 com retry-after', async () => {
+  it('limite por convite: 20 consultas por minuto, depois 429 com retry-after (o cabeçalho x-forwarded-for não conta mais)', async () => {
     let t = 1_000_000;
     const svc = stub();
-    for (let i = 0; i < 20; i += 1) expect((await handler(req('q=x', { ip: '10.9.9.9' }), { service: svc, now: () => t })).status).toBe(200);
-    const blocked = await handler(req('q=x', { ip: '10.9.9.9' }), { service: svc, now: () => t });
+    const as = (invite) => ({ service: svc, now: () => t, client: { invite, origin: '10.9.9.9', originReliable: false } });
+    for (let i = 0; i < 20; i += 1) expect((await handler(req('q=x', { ip: '10.9.9.9' }), as('p01'))).status).toBe(200);
+    const blocked = await handler(req('q=x', { ip: '10.9.9.9' }), as('p01'));
     expect(blocked.status).toBe(429);
-    expect(blocked.headers.get('retry-after')).toBe('60');
-    expect((await handler(req('q=x', { ip: '10.9.9.8' }), { service: svc, now: () => t })).status).toBe(200); // outro IP
+    expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect((await handler(req('q=x', { ip: '10.9.9.8' }), as('p02'))).status).toBe(200); // outro convite
     t += 61_000;
-    expect((await handler(req('q=x', { ip: '10.9.9.9' }), { service: svc, now: () => t })).status).toBe(200);
+    expect((await handler(req('q=x', { ip: '10.9.9.9' }), as('p01'))).status).toBe(200);
   });
 });
 

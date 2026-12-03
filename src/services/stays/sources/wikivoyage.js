@@ -96,7 +96,7 @@ export function createWikivoyageSource({
       if (!destination.id && !destination.name) return { ok: false, reason: 'sem nome de destino (coordenadas informadas)' };
       return categories.some((c) => ['camping', 'hostel', 'pousada', 'hotel', UNCLASSIFIED].includes(c)) ? { ok: true } : { ok: false, reason: 'categorias sem listagem no Wikivoyage' };
     },
-    async search({ destination, categories, signal }) {
+    async search({ destination, categories, signal, client }) {
       const title = destination.nameEn || destination.name;
       const url = `${endpoint}?${new URLSearchParams({ action: 'query', prop: 'revisions', rvprop: 'content|timestamp', rvslots: 'main', titles: title, format: 'json', formatversion: '2', redirects: '1' })}`;
       const json = await limiter.run(() => {
@@ -112,7 +112,7 @@ export function createWikivoyageSource({
         if (!body?.query) throw new HttpError(502);
         return body;
         }, { retries, sleep, now: () => now().getTime(), deadlineAt, minAttemptMs, signal });
-      });
+      }, { client, signal });
       const page = json.query.pages?.[0];
       const rev = page?.revisions?.[0];
       const collectedAt = now().toISOString();

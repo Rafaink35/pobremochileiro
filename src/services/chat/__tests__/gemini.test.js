@@ -29,7 +29,7 @@ describe('esquema das ferramentas para o Gemini', () => {
 });
 
 describe('chat com Gemini', () => {
-  const env = { GEMINI_API_KEY: 'g-key', SUPABASE_URL: 'https://s.example', SUPABASE_ANON_KEY: 'a', CHAT_DAILY_LIMIT: '50' };
+  const env = { GEMINI_API_KEY: 'g-key', SUPABASE_URL: 'https://s.example', SUPABASE_ANON_KEY: 'a', CHAT_DAILY_LIMIT: '50', OVERPASS_CONTACT: 'beta@exemplo.org' }; // contato é obrigatório para consultar o Overpass (governador)
   const req = (body) => new Request('http://x/api/chat', { method: 'POST', headers: { authorization: 'Bearer tok', 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const events = async (res) => (await res.text()).trim().split('\n').map((l) => JSON.parse(l));
   const script = (replies, seen) => async (url, opts) => {

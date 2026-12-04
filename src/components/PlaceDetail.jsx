@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { MapPin, Plus } from 'lucide-react';
 import { TransportSearch } from './TransportSearch.jsx';
 import { externalMapLinks } from '../services/geo.js';
+import { describePricing } from '../services/stays/legacy.js';
+import { stayLinks } from '../services/stays/stayLinks.js';
 
 const yesNo = (v) => (v === true ? 'sim' : v === false ? 'não' : 'não informado');
 const AMENITY_LABEL = {
@@ -23,17 +25,13 @@ function Row({ label, children }) {
   );
 }
 
-const KIND_LABEL = { camp_site: 'Camping', caravan_site: 'Área de motorhome/caravana', hotel: 'Hotel', motel: 'Motel', guest_house: 'Pousada ou casa de hóspedes', hostel: 'Hostel' };
+const KIND_LABEL = { camp_site: 'Camping', caravan_site: 'Área de motorhome/caravana', hotel: 'Hotel', motel: 'Motel', guest_house: 'Pousada ou casa de hóspedes', hostel: 'Hostel', other: 'Hospedagem (tipo não identificado)' };
 
 function CampingInfo({ c }) {
-  const feeText =
-    c.fee === 'free'
-      ? 'gratuito, segundo a fonte'
-      : c.fee === 'paid'
-        ? c.chargeText
-          ? `pago · ${c.chargeText} (unidade não informada)`
-          : 'pago · valor não informado'
-        : 'não informado';
+  const classified = c.pricing && c.pricing.class !== 'unavailable' ? describePricing(c.pricing) : null;
+  // Preço só de valor explícito (`charge`, com moeda). A tag `fee` é observação: não é preço, gratuidade nem custo zero.
+  const feeText = classified ?? (c.chargeText ? `valor mencionado na fonte: ${c.chargeText} (unidade e data do preço não informadas)` : 'não informado');
+  const feeNote = c.feeTag ? `a fonte marca fee=${c.feeTag}: é uma observação sobre o local, não o preço da diária nem confirmação de gratuidade` : null;
   return (
     <>
       <Row label="Tipo">{KIND_LABEL[c.kind] ?? 'Hospedagem'}{c.stars ? ` · ${c.stars} estrela(s)` : ''}</Row>
@@ -45,6 +43,8 @@ function CampingInfo({ c }) {
         </>
       )}
       <Row label="Preço">{feeText}</Row>
+      {feeNote && <Row label="Tag fee (observação)">{feeNote}</Row>}
+      {c.registries?.includes('cadastur') && <Row label="Registro oficial">Cadastrado no Cadastur (Ministério do Turismo)</Row>}
       <ul className="amenity-list">
         {Object.entries(AMENITY_LABEL).map(([k, label]) => (
           <li key={k}>
@@ -55,24 +55,32 @@ function CampingInfo({ c }) {
       <Row label="Horário (texto da fonte)">{c.openingHours}</Row>
       <Row label="Acesso">{c.access}</Row>
       <Row label="Site">
-        {c.website && (
-          <a href={c.website} target="_blank" rel="noopener noreferrer">
-            {c.website}
-          </a>
-        )}
+        {(() => {
+          const site = stayLinks(c).find((l) => l.kind === 'website');
+          if (site) return <a href={site.href} target="_blank" rel={site.rel}>{site.label}</a>;
+          return c.website ? `${c.website} (endereço não aberto: só https é aceito)` : null; // sem link seguro: texto, nunca botão
+        })()}
       </Row>
+      {stayLinks(c).some((l) => l.kind === 'search') && (
+        <Row label="Ver ou pesquisar">
+          {stayLinks(c).filter((l) => l.kind === 'search').map((l) => (
+            <a key={l.href} href={l.href} target="_blank" rel={l.rel}>{l.label}</a>
+          ))}
+        </Row>
+      )}
       <Row label="Telefone">{c.phone}</Row>
       <Row label="E-mail">{c.email}</Row>
       <p className="flights-note">
-        O OpenStreetMap não garante que este local está aberto, aceita hóspedes ou permite acampar hoje. Confirme com o
-        local antes de ir.
+        As fontes não garantem que este local está aberto, aceita hóspedes ou permite acampar hoje, e a disponibilidade
+        nunca é presumida. Confirme com o local antes de ir.
       </p>
+      {c.possibleDuplicates?.length > 0 && <p className="flights-note">Pode ser o mesmo local de outro resultado da lista (não foram unificados).</p>}
       {c.conflicts?.length > 0 && <p className="flights-note">Fontes divergem em: {c.conflicts.join(', ')}.</p>}
       {c.sources.map((s) => (
-        <p key={s.originalId} className="flights-note">
-          Fonte: {s.attribution} · Licença: <a href={s.licenseUrl} target="_blank" rel="noopener noreferrer">{s.license}</a> ·{' '}
-          <a href={s.sourceUrl} target="_blank" rel="noopener noreferrer">{s.originalId}</a> · coletado em {dateOf(s.collectedAt)}
-          {s.lastEditedAt ? ` · última edição no OSM: ${dateOf(s.lastEditedAt)}` : ''}
+        <p key={`${s.provider}:${s.originalId}`} className="flights-note">
+          Fonte: {s.attribution} · Licença: {s.licenseUrl ? <a href={s.licenseUrl} target="_blank" rel="noopener noreferrer">{s.license}</a> : s.license} ·{' '}
+          {s.sourceUrl ? <a href={s.sourceUrl} target="_blank" rel="noopener noreferrer">{s.originalId}</a> : s.originalId} · coletado em {dateOf(s.collectedAt)}
+          {s.lastEditedAt ? ` · última edição na fonte: ${dateOf(s.lastEditedAt)}` : ''}
         </p>
       ))}
     </>

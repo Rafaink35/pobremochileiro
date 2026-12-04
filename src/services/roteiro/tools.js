@@ -1,7 +1,9 @@
 // Ferramentas que a IA pode chamar. Cada uma devolve DADOS REAIS das fontes e registra cada resultado
 // em `sources` com um id; o roteiro só pode usar valores que batam com esses ids (ver verify.js).
 import { affiliateLinks, withPassengers } from '../../../netlify/functions/flights.mjs';
-import { fetchOsmCampings } from '../lodging/osmCamping.js';
+import { DEFAULT_OVERPASS_URL, fetchOsmCampings } from '../lodging/osmCamping.js';
+import { governorFor } from '../net/governors.js';
+import { validateContact } from '../net/contact.js';
 import { dedupeLodgings } from '../lodging/lodgingModel.js';
 import { filterOpportunities } from '../workExchange/opportunity.js';
 import { planSummary } from '../planner/stays.js';
@@ -132,7 +134,10 @@ const IATA = /^[A-Za-z]{3}$/;
 const FX_URL = 'https://economia.awesomeapi.com.br/json/last/';
 
 /** Cria o executor de ferramentas, com dependências injetáveis (testes) e registro das fontes. */
-export function createToolbox({ env, fetchImpl, now = () => new Date(), plan = null, extraAllowed = [] }) {
+export function createToolbox({ env, fetchImpl, now = () => new Date(), plan = null, extraAllowed = [], client = null, signal = null, governor = null }) {
+  // TODAS as consultas ao Overpass feitas pelo chat/roteiro passam pelo governador compartilhado do host (o mesmo do Stay Finder).
+  const overpassEndpoint = env.OVERPASS_URL || DEFAULT_OVERPASS_URL;
+  const overpass = () => ({ fetchImpl, now, endpoint: overpassEndpoint, governor: governor ?? governorFor('overpass', overpassEndpoint, env), client, signal, contact: validateContact(env.OVERPASS_CONTACT) });
   const sources = new Map();
   const proposals = [];
   const allowed = new Set(extraAllowed.filter((n) => Number.isFinite(n)));
@@ -188,14 +193,14 @@ export function createToolbox({ env, fetchImpl, now = () => new Date(), plan = n
     },
 
     async search_campings({ place }) {
-      const r = await fetchOsmCampings(place, { fetchImpl, now });
+      const r = await fetchOsmCampings(place, { ...overpass() });
       if (r.status !== 'ok') return { results: [], note: r.message };
       return {
         note: '© OpenStreetMap contributors (ODbL). Não garante que o local está aberto.',
         results: dedupeLodgings(r.records).slice(0, 8).map((c) => {
-          const priceBRL = c.fee === 'free' ? 0 : c.price?.currency === 'BRL' ? c.price.amount : null;
+          const priceBRL = c.price?.currency === 'BRL' ? c.price.amount : null; // só valor explícito (`charge`); a tag fee nunca vira 0
           const id = register('camping', { priceBRL, url: c.source.sourceUrl, name: 'OpenStreetMap', label: c.name ?? 'Camping sem nome' });
-          return { id, name: c.name, kind: c.kind, city: c.city, fee: c.fee, price_brl: priceBRL, price_unit_known: false, website: c.website };
+          return { id, name: c.name, kind: c.kind, city: c.city, fee_tag: c.feeTag ?? null, price_brl: priceBRL, price_unit_known: false, website: c.website };
         }),
       };
     },
@@ -203,14 +208,14 @@ export function createToolbox({ env, fetchImpl, now = () => new Date(), plan = n
     async search_lodging({ place, category }) {
       const cat = ['hotel', 'hostel', 'camping'].includes(category) ? category : null;
       if (!cat) return { error: 'category deve ser hotel, hostel ou camping' };
-      const r = await fetchOsmCampings(place, { category: cat, fetchImpl, now });
+      const r = await fetchOsmCampings(place, { category: cat, ...overpass() });
       if (r.status !== 'ok') return { results: [], note: r.message };
       return {
         note: '© OpenStreetMap contributors (ODbL). Não garante que o local está aberto nem informa disponibilidade; preço quase nunca consta.',
         results: dedupeLodgings(r.records).slice(0, 8).map((c) => {
-          const priceBRL = c.fee === 'free' ? 0 : c.price?.currency === 'BRL' ? c.price.amount : null;
+          const priceBRL = c.price?.currency === 'BRL' ? c.price.amount : null; // só valor explícito (`charge`); a tag fee nunca vira 0
           const id = register(cat === 'camping' ? 'camping' : 'hospedagem', { priceBRL, url: c.source.sourceUrl, name: 'OpenStreetMap', label: c.name ?? 'Local sem nome' });
-          return { id, name: c.name, kind: c.kind, stars: c.stars, city: c.city, fee: c.fee, price_brl: priceBRL, price_unit_known: false, website: c.website };
+          return { id, name: c.name, kind: c.kind, stars: c.stars, city: c.city, fee_tag: c.feeTag ?? null, price_brl: priceBRL, price_unit_known: false, website: c.website };
         }),
       };
     },

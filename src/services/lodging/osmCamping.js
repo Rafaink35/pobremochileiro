@@ -3,6 +3,9 @@
 import { normalizePrice } from '../transport/normalizers.js';
 import { SEARCH_STATUS } from '../transport/transportProvider.js';
 import { validateCoordinates } from '../geo.js';
+import { requestSignal } from '../datalayer/cache.js';
+import { REJECTION_MESSAGES } from '../net/governor.js';
+import { userAgentFor } from '../net/contact.js';
 
 export const OSM_SOURCE = Object.freeze({
   provider: 'osm',
@@ -78,7 +81,8 @@ export function normalizeOsmElement(el, { collectedAt }) {
   const coords = validateCoordinates(el.lat ?? el.center?.lat, el.lon ?? el.center?.lon);
   if (!coords) return null;
 
-  const fee = tags.fee === 'yes' ? 'paid' : tags.fee === 'no' ? 'free' : 'unknown';
+  // `fee` é só uma OBSERVAÇÃO da fonte (valor bruto da tag): nunca é preço, gratuidade, custo zero, filtro nem critério de ranking.
+  const feeTag = clean(tags.fee)?.toLowerCase() ?? null;
   const wifi = tags.internet_access;
   const originalId = `${el.type}/${el.id}`;
   const source = {
@@ -107,7 +111,7 @@ export function normalizeOsmElement(el, { collectedAt }) {
     },
     tents: triState(tags.tents),
     caravans: triState(tags.caravans),
-    fee, // 'free' | 'paid' | 'unknown'
+    feeTag, // valor bruto da tag `fee` (ex.: 'yes', 'no') ou null; observação, não preço
     price: parseCharge(tags.charge), // só com moeda explícita; unidade (noite, pessoa, barraca) não é inferida
     chargeText: clean(tags.charge),
     website: httpUrl(tags.website) ?? httpUrl(tags['contact:website']) ?? httpUrl(tags.url),
@@ -136,24 +140,35 @@ export function parseOverpassResponse(json, { collectedAt }) {
   return { records, skipped, dataTimestamp: json.osm3s?.timestamp_osm_base ?? null };
 }
 
-/** Busca campings numa área nomeada. Nunca lança: falhas viram status "unavailable". */
+/**
+ * Busca campings numa área nomeada. Nunca lança: falhas viram status "unavailable".
+ * `governor` (net/governor.js) é o caminho de produção: fila, quota por convite, orçamento diário, disjuntor e contato obrigatório,
+ * COMPARTILHADOS com o Stay Finder. Sem ele (uso avulso/legado) a consulta sai direta, mas com prazo e `User-Agent` de contato.
+ * `client` = { invite, origin } para a quota; `signal` cancela a consulta (cliente desconectou).
+ */
 export async function fetchOsmCampings(
   place,
-  { category = 'camping', fetchImpl = (...a) => fetch(...a), endpoint = DEFAULT_OVERPASS_URL, now = () => new Date() } = {},
+  { category = 'camping', fetchImpl = (...a) => fetch(...a), endpoint = DEFAULT_OVERPASS_URL, now = () => new Date(), governor = null, client = null, signal = null, contact = null, requestTimeoutMs = 65_000 } = {},
 ) {
   const name = validatePlaceQuery(place);
   if (!name) {
     return { status: SEARCH_STATUS.EMPTY, records: [], skipped: 0, message: 'Digite o nome de uma cidade, região ou estado.' };
   }
-  try {
+  const call = async (opSignal) => {
+    const sig = requestSignal(requestTimeoutMs, opSignal);
     const res = await fetchImpl(endpoint, {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      headers: { 'content-type': 'application/x-www-form-urlencoded', ...(contact && { 'user-agent': userAgentFor(contact, '0.2') }) },
       body: `data=${encodeURIComponent(buildOverpassQuery(name, category))}`,
+      ...(sig && { signal: sig }),
     });
-    if (!res.ok) throw new Error(`o serviço respondeu ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error(`o serviço respondeu ${res.status}`), { status: res.status });
+    return res.json();
+  };
+  try {
+    const json = governor ? await governor.run((s) => call(s), { client, signal }) : await call(signal);
     const collectedAt = now().toISOString();
-    const { records, skipped, dataTimestamp } = parseOverpassResponse(await res.json(), { collectedAt });
+    const { records, skipped, dataTimestamp } = parseOverpassResponse(json, { collectedAt });
     return {
       status: records.length ? SEARCH_STATUS.OK : SEARCH_STATUS.EMPTY,
       records,
@@ -167,7 +182,8 @@ export async function fetchOsmCampings(
       status: SEARCH_STATUS.UNAVAILABLE,
       records: [],
       skipped: 0,
-      message: `Fonte OpenStreetMap indisponível: ${err?.message || 'erro desconhecido'}`,
+      ...(err?.governor && { busy: true, retryAfterSec: err.retryAfterSec ?? null }),
+      message: `Fonte OpenStreetMap indisponível: ${err?.governor ? REJECTION_MESSAGES[err.code] ?? 'fonte ocupada' : err?.name === 'TimeoutError' || err?.name === 'AbortError' ? 'tempo esgotado' : err?.message || 'erro desconhecido'}`,
     };
   }
 }

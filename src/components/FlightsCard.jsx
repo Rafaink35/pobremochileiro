@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Plane } from 'lucide-react';
-import { fetchCalendar, fetchFlights } from '../api/flights.js';
+import { fetchCalendar, fetchFlights, UNEXPECTED_RESPONSE } from '../api/flights.js';
 import { airlineName } from '../data/airlines.js';
+import { linkPresentation } from '../services/links/linkClass.js';
+import { flightPlanMeta } from './TripPlan.jsx';
 
 const brl = (n) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('pt-BR') : '—');
@@ -13,6 +15,44 @@ const monthLabel = (ym) => {
 };
 
 const EMPTY = { origin: '', destination: '', date: '', returnDate: '', month: '', oneWay: false, adults: '1' };
+
+/** Uma linha de resultado. O botão do link vem da classe do link (busca = "Pesquisar no ..."); link inválido não gera botão. */
+export function FlightRow({ flight: f, added, onAdd }) {
+  const link = linkPresentation(f.link);
+  const priced = Number.isFinite(f.total) && f.total > 0; // preço ausente nunca vira zero
+  return (
+    <li className="flight-row">
+      <span>
+        <b>{priced ? brl(f.total) : 'Preço indisponível'}</b>
+        {priced && f.passengers > 1 ? ` (${brl(f.price)} por pessoa)` : ''} · {f.airline} · {fmtDate(f.departureAt)}
+        {f.returnAt ? ` → ${fmtDate(f.returnAt)}` : ''}
+        {f.transfers === 0 ? ' · direto' : ` · ${f.transfers} escala(s)`}
+      </span>
+      {link && <a className="btn-outline" href={link.href} target="_blank" rel="noopener noreferrer sponsored">{link.label}</a>}
+      {onAdd && priced && (
+        <button type="button" className="btn-primary" onClick={() => onAdd(f)} disabled={added}>
+          {added ? 'No plano ✓' : 'Adicionar ao plano'}
+        </button>
+      )}
+    </li>
+  );
+}
+
+/**
+ * Resultado de uma busca como estado da tela. Resposta inválida da API (HTML, JSON sem `flights`, erro HTTP, rede) vira
+ * `status: 'error'` com mensagem, nunca uma lista vazia "bem-sucedida"; só uma resposta válida e vazia vira `done` sem voos.
+ * `fetcher` é injetável para teste.
+ */
+export async function runFlightSearch(form, fetcher = fetchFlights, now = () => new Date().toISOString()) {
+  try {
+    const data = await fetcher({ ...form, adults: Number(form.adults) });
+    if (!Array.isArray(data?.flights)) throw new Error(UNEXPECTED_RESPONSE);
+    // Guarda com o resultado o contexto da consulta (momento, moeda devolvida pela fonte, tipo de busca): é ele que vai para o plano.
+    return { status: 'done', flights: data.flights, error: '', approximate: data.approximate, currency: data.currency, consultedAt: now(), oneWay: form.oneWay };
+  } catch (err) {
+    return { status: 'error', flights: [], error: err?.message || UNEXPECTED_RESPONSE };
+  }
+}
 
 export function FlightsCard({ onUseInPlan }) {
   const [form, setForm] = useState(EMPTY);
@@ -31,12 +71,7 @@ export function FlightsCard({ onUseInPlan }) {
       return;
     }
     setState({ status: 'loading', flights: [], error: '' });
-    try {
-      const data = await fetchFlights({ ...form, adults: Number(form.adults) });
-      setState({ status: 'done', flights: data.flights, error: '', approximate: data.approximate });
-    } catch (err) {
-      setState({ status: 'error', flights: [], error: err.message });
-    }
+    setState(await runFlightSearch(form));
   };
 
   const loadCalendar = async () => {
@@ -58,7 +93,7 @@ export function FlightsCard({ onUseInPlan }) {
       label: `Voo ${form.origin.toUpperCase()} → ${form.destination.toUpperCase()} (${fmtDate(f.departureAt)}${f.returnAt ? ` a ${fmtDate(f.returnAt)}` : ''})`,
       amount: f.total.toFixed(2).replace('.', ','),
       url: f.link,
-      source: 'Aviasales',
+      ...flightPlanMeta({ passengers: f.passengers, oneWay: state.oneWay, hasReturn: Boolean(f.returnAt), currency: state.currency, consultedAt: state.consultedAt }),
       partner: 'Aviasales',
       carrier: airlineName(f.airline),
     }]);
@@ -154,20 +189,7 @@ export function FlightsCard({ onUseInPlan }) {
       )}
       <ul className="flights-list">
         {state.flights.map((f) => (
-          <li key={f.link} className="flight-row">
-            <span>
-              <b>{brl(f.total)}</b>
-              {f.passengers > 1 ? ` (${brl(f.price)} por pessoa)` : ''} · {f.airline} · {fmtDate(f.departureAt)}
-              {f.returnAt ? ` → ${fmtDate(f.returnAt)}` : ''}
-              {f.transfers === 0 ? ' · direto' : ` · ${f.transfers} escala(s)`}
-            </span>
-            <a className="btn-outline" href={f.link} target="_blank" rel="noopener noreferrer sponsored">Comprar no site</a>
-            {onUseInPlan && (
-              <button type="button" className="btn-primary" onClick={() => useFlight(f)} disabled={added.has(f.link)}>
-                {added.has(f.link) ? 'No plano ✓' : 'Adicionar ao plano'}
-              </button>
-            )}
-          </li>
+          <FlightRow key={f.link} flight={f} added={added.has(f.link)} onAdd={onUseInPlan ? useFlight : null} />
         ))}
       </ul>
       <p className="flights-note">Preços de cache (até 48h), em reais. O site do Aviasales pode mostrar o valor em dólar: use o preço acima como referência e confirme lá antes de comprar.</p>

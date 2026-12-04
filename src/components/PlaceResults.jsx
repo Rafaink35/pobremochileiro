@@ -3,7 +3,34 @@ import { ArrowUpRight, ExternalLink } from 'lucide-react';
 import { searchPlaces } from '../api/places.js';
 
 // Resultados reais da Wikipédia para o termo digitado em Explorar.
-export function PlaceResults({ query, onPlan }) {
+/** Cartão de um lugar. "Adicionar ao plano" guarda o lugar (título, fonte e link) em Passeios, sem preço; "Planejar" só nomeia a viagem. */
+export function PlaceCard({ place: p, onPlan, onAdd, inPlan }) {
+  const added = Boolean(inPlan?.(p));
+  return (
+    <article className="place-card">
+      {p.image && <img src={p.image} alt="" loading="lazy" />}
+      <div>
+        <h3>{p.title}</h3>
+        <p>{p.extract}</p>
+        <div className="place-actions">
+          {onAdd && (
+            <button className="text-link" onClick={() => onAdd(p)} disabled={added}>
+              {added ? 'No plano ✓' : 'Adicionar ao plano'}
+            </button>
+          )}
+          <button className="text-link" onClick={() => onPlan({ name: p.title })}>
+            Planejar <ArrowUpRight size={15} aria-hidden="true" />
+          </button>
+          <a className="text-link" href={p.url} target="_blank" rel="noreferrer">
+            Wikipédia <ExternalLink size={14} aria-hidden="true" />
+          </a>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export function PlaceResults({ query, onPlan, onAdd, inPlan }) {
   const term = query.trim();
   const [state, setState] = useState({ status: 'idle', places: [] });
 
@@ -39,21 +66,7 @@ export function PlaceResults({ query, onPlan }) {
       )}
       <div className="places-grid">
         {state.places.map((p) => (
-          <article className="place-card" key={p.id}>
-            {p.image && <img src={p.image} alt="" loading="lazy" />}
-            <div>
-              <h3>{p.title}</h3>
-              <p>{p.extract}</p>
-              <div className="place-actions">
-                <button className="text-link" onClick={() => onPlan({ name: p.title })}>
-                  Planejar <ArrowUpRight size={15} aria-hidden="true" />
-                </button>
-                <a className="text-link" href={p.url} target="_blank" rel="noreferrer">
-                  Wikipédia <ExternalLink size={14} aria-hidden="true" />
-                </a>
-              </div>
-            </div>
-          </article>
+          <PlaceCard key={p.id} place={p} onPlan={onPlan} onAdd={onAdd} inPlan={inPlan} />
         ))}
       </div>
       {state.status === 'ready' && <p className="data-note">Textos e fotos: Wikipédia (licenças livres).</p>}

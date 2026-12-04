@@ -82,7 +82,7 @@ export function Planner({ draft, setDraft, onSaveDraft, onSubmit, onNavigate, no
       </div>
       {tab !== 'plano' && (
         <p className="plan-bar" role="status">
-          <b>{activePlanName(draft)}:</b> {planCount} {planCount === 1 ? 'item' : 'itens'} · total parcial {money(summary.knownTotal)}
+          <b>{activePlanName(draft)}:</b> {planCount} {planCount === 1 ? 'item' : 'itens'} · {summary.calculable ? `total parcial ${money(summary.knownTotal)}` : 'ainda sem custos calculáveis'}
           <button type="button" className="back-link" onClick={() => setTab('plano')}>Ver plano →</button>
         </p>
       )}
@@ -125,6 +125,12 @@ export function Planner({ draft, setDraft, onSaveDraft, onSubmit, onNavigate, no
               />
             </label>
           </div>
+          <div className="form-two">
+            <label>
+              Quantos viajantes?
+              <input inputMode="numeric" value={draft.people ?? ''} onChange={update('people')} placeholder="Ex.: 2 (usado nas hospedagens por pessoa)" />
+            </label>
+          </div>
           <div className="budget-tip">
             <Sparkles size={18} aria-hidden="true" />
             <p>
@@ -147,6 +153,7 @@ export function Planner({ draft, setDraft, onSaveDraft, onSubmit, onNavigate, no
           <h2>{tripName || 'Minha próxima aventura'}</h2>
           <p className="summary-origin">
             {origin || 'Origem ainda não definida'} · {days} {days === '1' ? 'dia' : 'dias'}
+            {draft.startDate ? ` · saída em ${draft.startDate.split('-').reverse().join('/')}` : ''}
           </p>
           <div className="summary-divider" />
           <div className="summary-budget">
@@ -155,7 +162,7 @@ export function Planner({ draft, setDraft, onSaveDraft, onSubmit, onNavigate, no
           </div>
           <FxCard budget={budget} />
           <p className="summary-warning">
-            O câmbio é só referência. Este rascunho não calcula nem confirma custos de viagem.
+            O câmbio é só referência. O total do plano mostra o que é confirmado, informado por você ou estimado; nada é preço final sem confirmação.
           </p>
           <button className="btn-outline full" onClick={onSaveDraft}>
             <Bookmark size={16} aria-hidden="true" /> Guardar rascunho

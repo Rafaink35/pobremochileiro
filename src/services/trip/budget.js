@@ -59,7 +59,9 @@ export function lineTotal(price, ctx, now = new Date(), maxAgeDays) {
 
 /**
  * Orçamento da viagem.
- * input: { budget, currency, people, rooms, nights, days, legs, fx, contingencyPct, lines:[{key,category,label,price,essential?}], requiredCategories }
+ * input: { budget, currency, people, rooms, nights, days, legs, fx, contingencyPct, lines:[{key,category,label,price,essential?,context?}], requiredCategories }
+ * `line.context` (opcional): { people, rooms, nights, days, legs } só desta linha. Sobrepõe o contexto da viagem CHAVE A CHAVE, inclusive
+ * com `undefined` (quantidade desconhecida NÃO herda o valor geral: a linha fica pendente). Sem `context`, nada muda.
  */
 export function computeBudget(input, now = new Date()) {
   const currency = input.currency ?? 'BRL';
@@ -68,7 +70,7 @@ export function computeBudget(input, now = new Date()) {
   };
   const required = input.requiredCategories ?? ESSENTIAL_CATEGORIES;
   const lines = (input.lines ?? []).map((l) => {
-    const total = lineTotal(l.price, ctx, now, input.maxAgeDays);
+    const total = lineTotal(l.price, l.context ? { ...ctx, ...l.context } : ctx, now, input.maxAgeDays);
     return { ...l, essential: l.essential ?? required.includes(l.category), total };
   });
 

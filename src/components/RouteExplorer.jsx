@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { ArrowUpRight, Bus, Plane } from 'lucide-react';
 import { fetchFlights } from '../api/flights.js';
-import { fetchOsmCampings } from '../services/lodging/osmCamping.js';
-import { dedupeLodgings } from '../services/lodging/lodgingModel.js';
+import { fetchStays } from '../api/stays.js';
+import { describePricing, flattenGroups } from '../services/stays/legacy.js';
 import { buildRouteOptions, OPTION_KIND } from '../services/routes/routeOptions.js';
 import { CITIES, findCity } from '../data/airports.js';
 import { searchGroups, searchUrl } from '../data/searchSites.js';
@@ -10,7 +10,10 @@ import { partners } from '../data/partners.js';
 import { parseBRL } from '../api/fx.js';
 import { airlineName } from '../data/airlines.js';
 import { addPlanItems, activePlanName } from '../services/planner/plans.js';
-import { addStay, buildStayEntry } from '../services/planner/stays.js';
+import { addStay } from '../services/planner/stays.js';
+import { stayEntryForPlan } from '../services/stays/stayLinks.js';
+import { linkPresentation } from '../services/links/linkClass.js';
+import { flightPlanMeta } from './TripPlan.jsx';
 
 const brl = (n) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const MODE_ICON = { plane: Plane, bus: Bus };
@@ -48,8 +51,14 @@ function GroundLinks({ option, origin, destination }) {
   );
 }
 
-function OptionRow({ option, origin, destination, onAdd, added }) {
+// Hotéis do destino: o id mantém o prefixo hotel/hostel de sempre (planos salvos e "No plano ✓" seguem valendo), mas o TIPO
+// guardado é o do registro (pousada continua pousada), e assim os links do planejador são os mesmos da lista e do detalhe.
+export const routeHotelGroup = (h) => (h.kind === 'hostel' ? 'hostel' : 'hotel');
+export const routeHotelEntry = (h) => stayEntryForPlan(h, routeHotelGroup(h));
+
+export function OptionRow({ option, origin, destination, onAdd, added, flightMeta = null }) {
   const isFlight = option.kind === OPTION_KIND.FLIGHT;
+  const flightLink = isFlight ? linkPresentation(option.url) : null; // busca = "Pesquisar no ..."; link inválido não gera botão
   const [typed, setTyped] = useState('');
   const [company, setCompany] = useState('');
   const [site, setSite] = useState('');
@@ -82,9 +91,9 @@ function OptionRow({ option, origin, destination, onAdd, added }) {
       <li className="route-option">
         <div className="route-link">{body}</div>
         <div className="route-links">
-          <a className="btn-outline" href={option.url} target="_blank" rel="noopener noreferrer sponsored">Comprar no site <ArrowUpRight size={13} aria-hidden="true" /></a>
+          {flightLink && <a className="btn-outline" href={flightLink.href} target="_blank" rel="noopener noreferrer sponsored">{flightLink.label} <ArrowUpRight size={13} aria-hidden="true" /></a>}
           {onAdd && (
-            <button type="button" className="btn-primary" disabled={added} onClick={() => onAdd({ label: `${option.title} (${option.detail})`, amount: option.price.toFixed(2).replace('.', ','), url: option.url, source: 'Aviasales', partner: 'Aviasales', carrier: airlineName(option.airline) })}>
+            <button type="button" className="btn-primary" disabled={added} onClick={() => onAdd({ label: `${option.title} (${option.detail})`, amount: option.price.toFixed(2).replace('.', ','), url: option.url, ...(flightMeta ? flightPlanMeta({ ...flightMeta, oneWay: true, hasReturn: false }) : { source: 'Aviasales' }), partner: 'Aviasales', carrier: airlineName(option.airline) })}>
               {added ? 'No plano ✓' : 'Adicionar ao plano'}
             </button>
           )}
@@ -128,11 +137,11 @@ export function RouteExplorer({ onNavigate, draft, setDraft, notify }) {
     notify?.(`Adicionado ao ${activePlanName(draft)}.`);
   };
   const addHotel = (h) => {
-    const { draft: next, added } = addStay(draft, buildStayEntry(h, h.kind === 'hostel' ? 'hostel' : 'hotel'));
+    const { draft: next, added } = addStay(draft, routeHotelEntry(h));
     if (added) setDraft(() => next);
     notify?.(added ? `Adicionado ao ${activePlanName(draft)}.` : 'Esse local já está no plano.');
   };
-  const hotelInPlan = (h) => (draft?.stays ?? []).some((st) => st.id === `${h.kind === 'hostel' ? 'hostel' : 'hotel'}:${h.id}`);
+  const hotelInPlan = (h) => (draft?.stays ?? []).some((st) => st.id === `${routeHotelGroup(h)}:${h.id}`);
   const [form, setForm] = useState({ origin: '', destination: '', month: '', adults: '1' });
   const [state, setState] = useState({ status: 'idle', error: '', options: [], origin: null, destination: null, approximate: false });
   const [hotels, setHotels] = useState({ status: 'idle', records: [], message: '' });
@@ -154,10 +163,15 @@ export function RouteExplorer({ onNavigate, draft, setDraft, notify }) {
     setShowAll(false);
     setHotels({ status: 'loading', records: [], message: '' });
     setState({ status: 'loading', error: '', options: [], origin, destination, approximate: false });
-    fetchOsmCampings(destination.osm, { category: 'hotel' }).then((r) => setHotels({ status: r.status, records: dedupeLodgings(r.records ?? []), message: r.message ?? '' }));
+    // Consulta externa SÓ pelo servidor (/api/stays: cache, limite de requisições, fontes e licença); o navegador não fala com o Overpass.
+    fetchStays({ q: destination.osm, category: 'hotel,pousada', limit: 12 }).then((r) => {
+      if (r.groups) setHotels({ status: 'ok', records: flattenGroups(r.groups), message: '' });
+      else if (r.status === 'ambiguous' || r.status === 'broad') setHotels({ status: 'empty', records: [], message: 'Destino com mais de um lugar possível: escolha na tela Hospedagem.' });
+      else setHotels({ status: r.status === 'unavailable' ? 'unavailable' : 'empty', records: [], message: r.message ?? 'Sem resultado.' });
+    });
     try {
       const data = await fetchFlights({ origin: origin.iata, destination: destination.iata, oneWay: true, month: form.month || undefined, adults: Number(form.adults) });
-      setState({ status: 'done', error: '', origin, destination, approximate: Boolean(data.approximate), options: buildRouteOptions({ origin, destination, flights: data.flights ?? [] }) });
+      setState({ status: 'done', error: '', origin, destination, approximate: Boolean(data.approximate), options: buildRouteOptions({ origin, destination, flights: data.flights ?? [] }), flightMeta: { passengers: Number(form.adults), currency: data.currency, consultedAt: new Date().toISOString() } });
     } catch (err) {
       // Voos indisponíveis não escondem o resto: o trecho terrestre e os hotéis continuam.
       setState({ status: 'done', error: `Voos indisponíveis agora: ${err.message}`, origin, destination, approximate: false, options: buildRouteOptions({ origin, destination, flights: [] }) });
@@ -203,7 +217,7 @@ export function RouteExplorer({ onNavigate, draft, setDraft, notify }) {
           {state.approximate && <p role="status">Sem preço guardado para o mês exato; mostrando os mais baratos de datas próximas.</p>}
           {flightCount === 0 && !state.error && <p role="status">Nenhum preço de voo guardado para essa rota.</p>}
           <ul className="route-list">
-            {visible.map((o) => <OptionRow key={o.id} option={o} origin={origin} destination={destination} onAdd={canPlan ? addRows(o.id) : null} added={addedKeys.has(o.id)} />)}
+            {visible.map((o) => <OptionRow key={o.id} option={o} origin={origin} destination={destination} onAdd={canPlan ? addRows(o.id) : null} added={addedKeys.has(o.id)} flightMeta={state.flightMeta} />)}
           </ul>
           {options.length > SHOW_FIRST && !showAll && (
             <button className="btn-outline route-more" onClick={() => setShowAll(true)}>Mostrar mais {options.length - SHOW_FIRST} {options.length - SHOW_FIRST === 1 ? 'opção' : 'opções'}</button>
@@ -215,7 +229,7 @@ export function RouteExplorer({ onNavigate, draft, setDraft, notify }) {
       {state.status === 'done' && (
         <div className="route-card">
           <h2>Hotéis em {destination.city}</h2>
-          {hotels.status === 'loading' && <p role="status">Consultando o OpenStreetMap…</p>}
+          {hotels.status === 'loading' && <p role="status">Consultando as fontes de hospedagem…</p>}
           {(hotels.status === 'unavailable' || hotels.status === 'empty') && <p role="status">{hotels.message}</p>}
           {hotels.status === 'ok' && (
             <ul className="route-hotels">
@@ -223,7 +237,7 @@ export function RouteExplorer({ onNavigate, draft, setDraft, notify }) {
                 <li key={h.id}>
                   <b>{h.name ?? 'Local sem nome'}</b>
                   <small>{KIND_NAME[h.kind] ?? 'Hospedagem'}{h.stars ? ` · ${h.stars}★` : ''}</small>
-                  <small>preço não informado</small>
+                  <small>{describePricing(h.pricing) ?? 'preço não informado'}</small>
                   {canPlan && (
                     <button type="button" className="btn-outline" disabled={hotelInPlan(h)} onClick={() => addHotel(h)}>
                       {hotelInPlan(h) ? 'No plano ✓' : 'Adicionar ao plano'}

@@ -17,6 +17,8 @@ import { useProfile } from './hooks/useProfile.js';
 import { DataSources } from './screens/DataSources.jsx';
 import { destinations } from './data/destinations.js';
 import { useLocalStorage } from './hooks/useLocalStorage.js';
+import { addAttractionItem, addPlaceItem, attractionInPlan, placeInPlan } from './services/planner/places.js';
+import { activePlanName } from './services/planner/plans.js';
 import { supabase } from './api/supabase.js';
 import { consumeAuthHash } from './api/authLink.js';
 
@@ -116,6 +118,24 @@ export default function App() {
     go('Planejador');
   };
 
+  // Atração do OpenStreetMap → item de Passeios sem preço (nome, fonte, identificador do objeto e página informativa dele).
+  const addAttraction = (a) => {
+    const r = addAttractionItem(draft, a);
+    if (r.added) {
+      setDraft((old) => addAttractionItem(old, a).draft);
+      notify(`Adicionado em Passeios do ${activePlanName(draft)}.`);
+    } else notify(r.reason === 'duplicate' ? 'Essa atração já está no plano.' : 'Esta atração não tem uma página de origem válida para guardar.');
+  };
+
+  // Lugar da Wikipédia → item de Passeios sem preço (título, fonte e link informativo). Não duplica o mesmo artigo.
+  const addPlace = (place) => {
+    const r = addPlaceItem(draft, place);
+    if (r.added) {
+      setDraft((old) => addPlaceItem(old, place).draft);
+      notify(`Adicionado em Passeios do ${activePlanName(draft)}.`);
+    } else notify(r.reason === 'duplicate' ? 'Esse lugar já está no plano.' : 'Este lugar não tem um link seguro para guardar.');
+  };
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">
@@ -164,6 +184,10 @@ export default function App() {
             onOpenDestination={openDestination}
             onToggleSave={toggleSave}
             onPlanPlace={planTrip}
+            onAddPlace={addPlace}
+            placeInPlan={(p) => placeInPlan(draft, p)}
+            onAddAttraction={addAttraction}
+            attractionInPlan={(a) => attractionInPlan(draft, a)}
           />
         )}
 

@@ -146,7 +146,7 @@ const walk = (dir) => readdirSync(dir).flatMap((f) => {
 });
 const prod = [...walk(join(root, 'src')), join(root, 'server.mjs'), ...walk(join(root, 'netlify')), ...walk(join(root, 'scripts'))];
 const text = (f) => readFileSync(f, 'utf8');
-const where = (re) => prod.filter((f) => re.test(text(f))).map((f) => relative(root, f)).sort();
+const where = (re) => prod.filter((f) => re.test(text(f))).map((f) => relative(root, f).replace(/\\/g, '/')).sort();
 
 describe('E2: guardas estáticas (uma só implementação das regras; nenhum outro consumidor ativado)', () => {
   it('os textos dos motivos legados são produzidos só no motor (o derivador da E1 apenas os lê)', () => {
@@ -158,7 +158,7 @@ describe('E2: guardas estáticas (uma só implementação das regras; nenhum out
     expect(where(/CELL\s*=\s*0\.003|dist\s*<=\s*150|dist\s*<=\s*250/)).toEqual([]);
   });
   it('dedupe.js não tem mais lógica: só reexporta o adaptador', () => {
-    const src = text(join(root, 'src/services/stays/dedupe.js')).split('\n').filter((l) => !l.startsWith('//') && l.trim());
+    const src = text(join(root, 'src/services/stays/dedupe.js')).replace(/\r\n/g, '\n').split('\n').filter((l) => !l.startsWith('//') && l.trim());
     expect(src).toEqual(["export { groupStayRecords as groupDuplicates } from './dedupe-adapter.js';"]);
   });
   it('só o adaptador do Stay Finder e o das atrações (E6.2.1) usam o motor; o chat (lodgingModel) e o roteiro continuam independentes', () => {

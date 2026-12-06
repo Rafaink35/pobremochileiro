@@ -15,7 +15,7 @@ const J = JSON.stringify;
 // ---------------------------------------------------------------------------------------------------------------------------
 // 1. Ordem efetiva de avaliação, no texto do código: chave → categoria → (sem coordenadas: nome+município) → nome → site → telefone
 // ---------------------------------------------------------------------------------------------------------------------------
-const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const strongReasonBody = (src, name) => src.slice(src.indexOf(`function ${name}`));
 const increasing = (src, tokens) => {
   const idx = tokens.map((t) => src.indexOf(t));

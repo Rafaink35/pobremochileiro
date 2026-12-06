@@ -20,11 +20,15 @@ Gere e gerencie os dois com `node scripts/beta-access.mjs secret|invite|renew|re
 |---|---|---|
 | `OVERPASS_CONTACT` | e-mail ou URL de contato, obrigatório no User-Agent dessas consultas; sem ele o governador recusa tudo (`contact_required`) | servidor ([src/services/net/contact.js](../src/services/net/contact.js)) |
 
+### Necessária para chat/roteiro com IA (sem ela, essas duas rotas respondem 401 pra qualquer um, logado ou não)
+| Variável | Para quê | Onde é lida |
+|---|---|---|
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | o servidor validar o token de login de quem chama `/api/chat` e `/api/roteiro`; sem elas `verifyUser()` sempre retorna nulo ([src/services/roteiro/auth.js:4](../src/services/roteiro/auth.js)), e as duas rotas respondem **401** ("entre na sua conta") pra sempre — não um 503 "não configurado" como as fontes abaixo, e mesmo para quem está de fato logado ([netlify/functions/chat.mjs](../netlify/functions/chat.mjs), [netlify/functions/roteiro.mjs](../netlify/functions/roteiro.mjs)) | servidor |
+
 ### Opcionais (cada ausência só desativa/degrada a função correspondente — "não configurado" ou 503 só naquela rota, sem afetar o resto do app)
 | Variável | Para quê | Onde é lida |
 |---|---|---|
-| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | login e banco no navegador (chave **anon**, nunca a `service_role`) | na **construção** (build): mude e refaça o deploy |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | funções do servidor validarem o login | servidor |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | login e banco no navegador (chave **anon**, nunca a `service_role`); sem elas `hasBackend` fica falso e o app roda em modo demonstração — chat, perfil e trabalho em troca mostram um aviso "não configurado" em vez de quebrar ([src/api/supabase.js](../src/api/supabase.js), [src/components/ChatAgent.jsx](../src/components/ChatAgent.jsx), [src/screens/Profile.jsx](../src/screens/Profile.jsx), [src/screens/Stays.jsx](../src/screens/Stays.jsx)) | na **construção** (build): mude e refaça o deploy |
 | `TRAVELPAYOUTS_TOKEN`, `TRAVELPAYOUTS_MARKER`, `TRAVELPAYOUTS_TRS` | voos e links de afiliado | servidor |
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `AI_PROVIDER` | chat/roteiro com Gemini (tem prioridade se definida) | servidor |
 | `ANTHROPIC_API_KEY`, `CHAT_MODEL` | chat com IA (padrão Haiku) | servidor |

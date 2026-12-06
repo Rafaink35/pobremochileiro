@@ -1,0 +1,44 @@
+# CI do app: valida que a main (e as branches de correção) ainda builda, passa os testes e não vaza
+# fixture/snapshot no bundle, em cada PR para main e em cada push para main/fix/**.
+#
+# SEGURANÇA:
+#   * Sem segredos: nenhum `env:`/`secrets:` é lido; nada aqui acessa Render ou Supabase.
+#   * Sem deploy e sem publicação automática: só `npm ci`, `npm run build:verify`, `npm test` e
+#     `npm run check:bundle` — os mesmos comandos usados manualmente nas auditorias pré-deploy.
+#   * Actions fixadas por SHA completo (mesmos pins já usados em sync-national-data.yml); permissões
+#     mínimas (`contents: read`); `persist-credentials: false` no checkout.
+#   * `npm test` roda sem `continue-on-error` e sem filtro de arquivos: falhas conhecidas aparecem como
+#     falhas reais do job, de propósito — nunca são escondidas ou ignoradas.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'fix/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:verify
+      - run: npm test
+      # build:verify já roda check-bundle.mjs uma vez (vite build && node scripts/check-bundle.mjs);
+      # este passo repete a checagem explicitamente, como pedido, sobre o mesmo dist/ já construído.
+      - run: npm run check:bundle

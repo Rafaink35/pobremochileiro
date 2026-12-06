@@ -21,7 +21,40 @@ const TYPES = {
 // Cabeçalhos que dizem "quem é o cliente" mas que o PRÓPRIO cliente pode escrever. Saem antes do handler: a identidade das rotas /api vem
 // de `access.identify(req)` (convite autenticado + endereço pelo `clientAddress` do BK-03), nunca daqui.
 const CLIENT_IP_HEADERS = ['x-forwarded-for', 'x-real-ip', 'forwarded', 'true-client-ip', 'cf-connecting-ip', 'x-client-ip', 'x-cluster-client-ip'];
-const SECURITY_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin' };
+// CSP do APP (depois do portão: index.html, assets, /api/*). A do portão (login/503) é mais restritiva e vive em
+// src/services/access/gate.js — GATE_HEADERS; esta aqui NUNCA a substitui, só preenche onde o portão deixa passar
+// (server.mjs aplica SECURITY_HEADERS primeiro e os headers da resposta depois, então os do portão sempre vencem).
+// Sem 'unsafe-inline' em script-src e sem 'unsafe-eval': o build do Vite gera só <script type="module" src=...>
+// (nenhum script inline, nenhum eval em produção — só em dev, que não usa este servidor). style-src precisa de
+// 'unsafe-inline' porque componentes React definem `style={{ backgroundImage: ... }}` (atributo style, não <style>),
+// ex.: src/components/DestinationCard.jsx e src/screens/Detail.jsx.
+// Hosts externos, só os REALMENTE chamados pelo navegador (tudo o mais passa por /api/*, same-origin):
+//   https://*.supabase.co            login/dados (src/api/supabase.js) e fotos de posts (src/hooks/usePosts.js, Storage)
+//   https://images.unsplash.com      fotos de destino (src/components/DestinationCard.jsx, src/screens/Detail.jsx)
+//   https://upload.wikimedia.org     miniaturas da Wikipédia (src/api/places.js)
+//   https://pt.wikipedia.org         busca de lugares na Wikipédia (src/api/places.js)
+//   https://economia.awesomeapi.com.br  cotação de câmbio (src/api/fx.js)
+// LIMITAÇÃO CONHECIDA: se VITE_ROUTING_API_BASE_URL (OpenTripPlanner, src/services/transport/providerRegistry.js)
+// for configurada com um host externo, esse host também precisa entrar em connect-src — hoje a variável não está
+// definida no render.yaml, então o provedor fica inativo e nenhuma chamada sai para fora.
+const APP_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https://images.unsplash.com https://upload.wikimedia.org https://*.supabase.co",
+  "font-src 'self'",
+  "connect-src 'self' https://*.supabase.co https://economia.awesomeapi.com.br https://pt.wikipedia.org",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'", // clickjacking: equivalente ao X-Frame-Options abaixo, suportado por navegadores mais novos
+].join('; ');
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'x-frame-options': 'DENY', // clickjacking para navegadores sem suporte a frame-ancestors
+  'content-security-policy': APP_CSP,
+};
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
